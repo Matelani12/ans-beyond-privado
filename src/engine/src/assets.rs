@@ -16,8 +16,28 @@ pub trait Source {
 pub struct Dir(pub std::path::PathBuf);
 impl Source for Dir {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.0.join(path)).ok()
+        let file = |p: &str| std::fs::read(self.0.join(p)).ok();
+        file(path).or_else(|| packed(path, file))
     }
+}
+
+thread_local! {
+    /// The pack once looked for (None inside: there is none, or it is damaged).
+    static PACK: std::cell::RefCell<Option<Option<crate::pack::Pack>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `path` from the models' pack, for a source that has no loose file there; `file` reads the
+/// source's own files. The pack stays open until `forget_pack`.
+pub fn packed(path: &str, file: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    if !path.ends_with(".json") {
+        return None;
+    }
+    PACK.with_borrow_mut(|p| p.get_or_insert_with(|| crate::pack::Pack::new(file(crate::pack::PATH)?)).as_ref()?.read(path))
+}
+
+/// The resource packs changed: the pack is looked for again.
+pub fn forget_pack() {
+    PACK.with_borrow_mut(|p| *p = None);
 }
 
 fn split(id: &str) -> (&str, &str) {

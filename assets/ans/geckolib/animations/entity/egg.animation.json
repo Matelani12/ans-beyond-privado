@@ -1,1 +1,0 @@
-{"format_version":"1.8.0","animations":{"animation.egg.flying":{"loop":true,"bones":{"688":{"rotation":[0,"Math.sin(q.life_time*30)*2000","q.anim_time*60+v.ftxofi"],"scale":["Math.hermite_blend(Math.clamp(q.life_time/0.3,0,1))","Math.hermite_blend(Math.clamp(q.life_time/0.3,0,1))","Math.hermite_blend(Math.clamp(q.life_time/0.3,0,1))"]},"6882":{"scale":[0,0,0]}}}}}

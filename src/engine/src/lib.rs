@@ -7,6 +7,7 @@ pub mod bundle;
 pub mod geo;
 pub mod runtime;
 pub mod assets;
+pub mod pack;
 pub mod render;
 pub mod host;
 pub mod ids;

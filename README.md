@@ -53,6 +53,7 @@ changes within a second).
 | `sunrise-mod.toml` | Identity, the `[native]` pins, the support module and the mixins |
 | `src/lib.rs` | The mod's crate: carries the engine and the hooks, which call the support module through a table it installs on the first frame |
 | `src/engine/` | The Bedrock runtime, plain Rust with no dependencies |
+| `assets/ans/models.pack` | The models', animations' and bundles' JSON, compressed: Starling's compile server takes at most 64 MB unpacked. `tools/models_pack.py unpack` and `pack` turn it into loose files and back |
 | `src/glue.rs` | The game side, compiled as `crate::game::client_side::native_block_entity_draw::ans_beyond` (`[[native.module]]`) |
 | `src/mixins/` | One helper per `[[native.mixin]]` row |
 

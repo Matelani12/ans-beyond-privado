@@ -41,7 +41,8 @@ thread_local! {
 struct Resources(sunrise_assets::resource_source::ResourceSource);
 impl Source for Resources {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.0.read(path).ok()
+        let file = |p: &str| self.0.read(p).ok();
+        file(path).or_else(|| ans_beyond_engine::assets::packed(path, file))
     }
 }
 
@@ -1331,6 +1332,7 @@ pub fn visuals(game: &crate::game::ClientGame<'_>, lights: &mut Vec<::mod_api::C
 
 /// `native_client_resources_reloaded`: packs changed, read the data again.
 pub fn reload() {
+    ans_beyond_engine::assets::forget_pack();
     HOST.with(|h| {
         let mut host = h.borrow_mut();
         host.lib.clear();
