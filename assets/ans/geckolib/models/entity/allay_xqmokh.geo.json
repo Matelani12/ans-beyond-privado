@@ -1,0 +1,1 @@
+{"format_version":"1.12.0","minecraft:geometry":[{"description":{"identifier":"geometry.ans.allay_xqmokh","visible_bounds_width":2,"visible_bounds_height":2.5,"texture_width":16,"texture_height":16,"visible_bounds_offset":[0,0.75,0]},"bones":[{"name":"root","pivot":[0,0,0]},{"name":"562l9_67764l","parent":"root","pivot":[0,0,0],"locators":{"xqmokh":[0,0,0]}}]}]}

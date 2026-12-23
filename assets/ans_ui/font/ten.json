@@ -1,0 +1,1 @@
+{"providers":[{"type":"ttf","file":"ans_ui:minecraft_ten.ttf","size":7.0,"oversample":4.0,"shift":[0.0,1.0],"skip":""},{"type":"reference","id":"minecraft:include/space"},{"type":"reference","id":"minecraft:include/default"}]}

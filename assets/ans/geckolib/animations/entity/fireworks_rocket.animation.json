@@ -1,0 +1,1 @@
+{"format_version":"1.8.0","animations":{"animation.fireworks_rocket.idle":{"loop":true,"bones":{"7aj6ogjc":{"rotation":["-q.target_x_rotation+90","-q.target_y_rotation",0],"position":[0,-11.75,0],"scale":[0.7,0.7,0.7]},"2pak":{"rotation":[0,"q.anim_time*400",0]}}}}}

@@ -1,0 +1,12 @@
+[package]
+name = "ans-beyond-mod"
+version = "1.2.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
+ans-beyond-engine = { path = "src/engine" }
