@@ -24,41 +24,8 @@ file = "crates/sunrise-client-gameplay/src/game/modding/native_block_entity_draw
 name = "ans_beyond"
 source = "src/glue.rs"
 
-# Mobs: Actions & Beyond's Bedrock model in place of vanilla's.
-[[native.mixin]]
-id = "mob"
-target = "sunrise_client_gameplay::game::native_hooks::render_living_pre::crate::game::ClientGame<'_>::native_render_living_pre"
-kind = "HEAD"
-helper = "src/mixins/mob.rs"
-bindings = [
-  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
-  { name = "mob", ty = "&crate::game::MobRender<'_>", value = "entity" },
-  { name = "draw", ty = "&mut crate::game::BlockEntityDraw", value = "&mut *draw" },
-  { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
-]
-
-# Players: A&B's player model with the player's own skin.
-[[native.mixin]]
-id = "player"
-target = "sunrise_client_gameplay::game::native_hooks::render_player_pre::crate::game::ClientGame<'_>::native_render_player_pre"
-kind = "HEAD"
-helper = "src/mixins/player.rs"
-bindings = [
-  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
-  { name = "player", ty = "&crate::game::MobRender<'_>", value = "player" },
-  { name = "who", ty = "&crate::game::PlayerRender<'_>", value = "who" },
-  { name = "draw", ty = "&mut crate::game::BlockEntityDraw", value = "&mut *draw" },
-  { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
-]
-
-# The render hooks are asked only while something listens: this mod always does.
-[[native.mixin]]
-id = "listened"
-target = "sunrise_client_gameplay::game::client_side::native_mob_draw::crate::game::ClientGame<'_>::mob_render_listened"
-kind = "OVERWRITE"
-helper = "src/mixins/listened.rs"
-
-# Once a frame: forgets mobs out of view, plays the animations' sounds, item effects.
+# Once a frame: hands the support module's functions to this mod's hooks (`src/lib.rs`), forgets mobs
+# out of view, plays the animations' sounds, item effects.
 [[native.mixin]]
 id = "frame"
 target = "sunrise_client_gameplay::game::native_hooks::render_frame_pre::crate::game::ClientGame<'_>::native_render_frame_pre"
@@ -66,80 +33,30 @@ kind = "HEAD"
 helper = "src/mixins/frame.rs"
 bindings = [{ name = "game", ty = "&mut crate::game::ClientGame<'_>", value = "&mut *self" }]
 
-# Coloured light from enchanted held items.
+# First person: vanilla's arm is left out while A&B's arms are drawn (from the `render_hand` hook).
 [[native.mixin]]
-id = "visuals"
-target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_visuals"
+id = "arm"
+target = "sunrise_client_gameplay::game::client_side::frame_geometry::crate::game::ClientGame<'_>::first_person_arm"
 kind = "HEAD"
-helper = "src/mixins/visuals.rs"
-bindings = [
-  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
-  { name = "lights", ty = "&mut Vec<::mod_api::ColoredLight>", value = "&mut *lights" },
-]
-
-# Resource packs changed: the Bedrock data is read again.
-[[native.mixin]]
-id = "reload"
-target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_client_resources_reloaded"
-kind = "HEAD"
-helper = "src/mixins/reload.rs"
+cancellable = true
+helper = "src/mixins/arm.rs"
 bindings = []
 
-# First person: A&B's arms replace vanilla's in the hand pass.
+# First person: the outline of an enchanted held item the game draws itself.
 [[native.mixin]]
-id = "hands"
-target = "sunrise_client_gameplay::game::client_side::frame_geometry::crate::game::ClientGame<'_>::hand_geometry"
+id = "item_start"
+target = "sunrise_client_gameplay::game::client_side::item_draw::crate::game::ClientGame<'_>::submit_item_world"
+kind = "HEAD"
+helper = "src/mixins/item_start.rs"
+bindings = [{ name = "out", ty = "&Vec<Vertex>", value = "&*out" }]
+
+[[native.mixin]]
+id = "item_end"
+target = "sunrise_client_gameplay::game::client_side::item_draw::crate::game::ClientGame<'_>::submit_item_world"
 kind = "RETURN"
-helper = "src/mixins/hands.rs"
-bindings = [
-  { name = "game", ty = "&mut crate::game::ClientGame<'_>", value = "&mut *self" },
-  { name = "alpha", ty = "f64", value = "alpha" },
-  { name = "value", ty = "(Vec<Vertex>, Vec<(u32, i32)>)", value = "$value" },
-]
-
-# The menu key (K) opens the Actions & Stuff screen.
-[[native.mixin]]
-id = "menu_key"
-target = "sunrise_client_gameplay::game::native_hooks::input_key::crate::game::ClientGame<'_>::native_input_key"
-kind = "HEAD"
-helper = "src/mixins/menu_key.rs"
-bindings = [
-  { name = "game", ty = "&mut crate::game::ClientGame<'_>", value = "&mut *self" },
-  { name = "key", ty = "&str", value = "key" },
-  { name = "action", ty = "::mod_api::KeyAction", value = "action" },
-]
-
-# The Actions & Stuff screen: drawn, clicked and scrolled.
-[[native.mixin]]
-id = "menu_draw"
-target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_screen_render_post"
-kind = "HEAD"
-helper = "src/mixins/menu_draw.rs"
+helper = "src/mixins/item_end.rs"
 bindings = [
   { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
-  { name = "batch", ty = "&mut sunrise_client::hud::HudBatch", value = "&mut *draw" },
-  { name = "screen", ty = "&::mod_api::ScreenView<'_>", value = "screen" },
-]
-
-[[native.mixin]]
-id = "menu_click"
-target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_screen_mouse_button_pressed_pre"
-kind = "HEAD"
-helper = "src/mixins/menu_click.rs"
-bindings = [
-  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
-  { name = "screen", ty = "&::mod_api::ScreenView<'_>", value = "screen" },
-  { name = "button", ty = "i32", value = "button" },
-  { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
-]
-
-[[native.mixin]]
-id = "menu_scroll"
-target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_screen_mouse_scrolled_pre"
-kind = "HEAD"
-helper = "src/mixins/menu_scroll.rs"
-bindings = [
-  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
-  { name = "scroll", ty = "[f64; 2]", value = "scroll" },
-  { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
+  { name = "out", ty = "&mut Vec<Vertex>", value = "&mut *out" },
+  { name = "value", ty = "()", value = "$value" },
 ]

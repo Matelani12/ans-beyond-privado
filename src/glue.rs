@@ -1218,6 +1218,8 @@ pub fn draw_player(
 
 /// `render_frame_pre`: a new frame, and the sounds the animations fired.
 pub fn frame(game: &mut crate::game::ClientGame<'_>) {
+    ::ans_beyond_mod::bridge::install(hooks);
+    FIRST_PERSON.with(|f| *f.borrow_mut() = FirstPerson::default());
     menu_frame(game);
     if game.on(ID) {
         item_effects(game);
@@ -1524,36 +1526,6 @@ fn player_vars(
     ]
 }
 
-/// Which hand each of `hand_geometry`'s runs draws, and whether it is an arm:
-/// the main hand's empty arm, or an item (a filled map with the arms under
-/// it), then the off hand's item. None when the count doesn't match (a hand
-/// hidden or cancelled by a mod, the player invisible).
-fn run_hands(n: usize, items: [Option<&ItemStack>; 2]) -> Option<Vec<(usize, bool)>> {
-    let map = |s: &ItemStack| s.item.ends_with("filled_map");
-    let mut full = Vec::new();
-    let mut bare = Vec::new();
-    for (hand, item) in items.into_iter().enumerate() {
-        match item {
-            None if hand == 0 => full.push((0, true)),
-            None => {}
-            Some(s) => {
-                if map(s) {
-                    full.push((hand, true));
-                }
-                full.push((hand, false));
-                bare.push((hand, false));
-            }
-        }
-    }
-    if full.len() == n {
-        Some(full)
-    } else if bare.len() == n {
-        Some(bare)
-    } else {
-        None
-    }
-}
-
 /// Advances the local player's walk cycle to `ticks`, as vanilla's
 /// `WalkAnimationState.update` does once a tick.
 fn local_walk(game: &crate::game::ClientGame<'_>, ticks: f64) -> (f32, f32) {
@@ -1580,18 +1552,15 @@ fn local_walk(game: &crate::game::ClientGame<'_>, ticks: f64) -> (f32, f32) {
 /// posed by its first-person animations, take the place of vanilla's arm.
 /// Held items stay vanilla's for now. Built as A&B's `FirstPerson.draw`:
 /// the player model drawn at the camera, 1.62 below the eye.
-pub fn first_person(
-    game: &mut crate::game::ClientGame<'_>,
-    alpha: f64,
-    value: (Vec<sunrise_client::mesher::Vertex>, Vec<(u32, i32)>),
-) -> (Vec<sunrise_client::mesher::Vertex>, Vec<(u32, i32)>) {
-    let (out, runs) = value;
-    // Nothing drawn (F1, spectator, sleeping, dead) or turned off: as vanilla.
-    if out.is_empty() || !game.on(ID) || game.player.is_none() {
-        return (out, runs);
+/// What the pass drew: vertices for the hand's own list, and which hands' items A&B drew (the
+/// game's are left out). None when A&B draws nothing: all stays vanilla's.
+fn first_person(
+    game: &crate::game::ClientGame<'_>,
+    a: f32,
+) -> Option<(Vec<sunrise_client::mesher::Vertex>, [bool; 2])> {
+    if !game.on(ID) || game.player.is_none() {
+        return None;
     }
-    let game = &*game;
-    let a = alpha as f32;
     let items = game.visible_hand_items();
     let ticks = game.world.game_time as f64 + f64::from(a);
     let walk = local_walk(game, ticks);
@@ -1689,42 +1658,13 @@ pub fn first_person(
         }
     });
     if quads.is_empty() {
-        return (out, runs);
+        return None;
     }
     let follow = config().held_items && config().first_person_items_follow_arm;
-    // Vanilla's runs, hand by hand (`hand_geometry`'s order). Its arms go: A&B
-    // draws its own. An item goes when its attachable drew it, or when it
-    // follows A&B's hand (drawn below); otherwise it stays where vanilla holds
-    // it, as the jar's `javaHands` draws it (`submitArmWithItem`).
-    let owners = run_hands(runs.len(), [items[0].as_ref(), items[1].as_ref()]);
-    let mut kept = Vec::with_capacity(out.len());
-    let mut kept_runs = Vec::with_capacity(runs.len());
-    for (i, &(start, id)) in runs.iter().enumerate() {
-        let end = runs.get(i + 1).map_or(out.len(), |r| r.0 as usize);
-        let drop = match &owners {
-            Some(o) => {
-                let (hand, arm) = o[i];
-                arm || attached[hand] || (follow && fp_hands[hand].is_some())
-            }
-            // Not the runs expected (another mod changed the hands): only
-            // what can be told apart, vanilla's arm (id 0 without a shader pack).
-            None => id == 0 || attached.iter().any(|&a| a) || follow,
-        };
-        if drop {
-            continue;
-        }
-        kept_runs.push((kept.len() as u32, id));
-        let at = kept.len();
-        kept.extend_from_slice(&out[start as usize..end]);
-        // The game's own enchanted item, still drawn: its outline too.
-        if let Some(o) = &owners
-            && !o[i].1
-            && foil(game, items[o[i].0].as_ref())
-        {
-            let n = kept.len();
-            outline(game, &mut kept, at, n);
-        }
-    }
+    // An item is left out when its attachable drew it, or when it follows A&B's hand (drawn
+    // below); otherwise it stays where vanilla holds it, as the jar's `javaHands` draws it
+    // (`submitArmWithItem`).
+    let own = [0, 1].map(|i| attached[i] || (follow && fp_hands[i].is_some()));
     // The eye's light, as vanilla lights the hands.
     let eye = game.eye_position().unwrap_or_default();
     let light = game.world.light(eye[0].floor() as i32, eye[1].floor() as i32, eye[2].floor() as i32);
@@ -1774,9 +1714,161 @@ pub fn first_person(
     for v in &mut arm {
         v.layer &= !sunrise_client::gfx::OIT_ENTITY;
     }
-    kept_runs.push((kept.len() as u32, 0));
-    kept.extend(arm);
-    (kept, kept_runs)
+    Some((arm, own))
+}
+
+/// The first person pass of the frame being drawn, from its first `render_hand` on.
+#[derive(Default)]
+struct FirstPerson {
+    /// The pass has been asked for and drawn (or not: `own` is None).
+    asked: bool,
+    /// A&B drew its arms, and these hands' items.
+    own: Option<[bool; 2]>,
+    /// The next item the game submits is a held one whose outline is wanted, and where it starts.
+    outline: bool,
+    start: Option<usize>,
+}
+
+thread_local! {
+    static FIRST_PERSON: RefCell<FirstPerson> = RefCell::new(FirstPerson::default());
+}
+
+/// Whether A&B's arms are drawn this frame, so vanilla's are not.
+pub fn arms_drawn() -> bool {
+    FIRST_PERSON.with(|f| f.borrow().own.is_some())
+}
+
+/// `render_hand`: A&B's arms and items go in with the frame's first hand; the game's own item is
+/// left out where A&B drew it.
+fn hand(
+    game: &crate::game::ClientGame<'_>,
+    render: &::mod_api::HandRender<'_>,
+    out: &mut Vec<sunrise_client::mesher::Vertex>,
+) -> bool {
+    let items = game.visible_hand_items();
+    if !FIRST_PERSON.with(|f| f.borrow().asked) {
+        // An invisible player with empty hands: nothing is drawn, as vanilla.
+        let nothing = game.own_invisible() && items.iter().all(Option::is_none);
+        let drawn = if nothing { None } else { first_person(game, render.partial) };
+        let own = drawn.map(|(arm, own)| {
+            out.extend(arm);
+            own
+        });
+        FIRST_PERSON.with(|f| *f.borrow_mut() = FirstPerson { asked: true, own, ..Default::default() });
+    }
+    let i = usize::from(render.hand == ::mod_api::Hand::Off);
+    FIRST_PERSON.with(|f| {
+        let mut f = f.borrow_mut();
+        let own = f.own.is_some_and(|o| o[i]);
+        // The game's own enchanted item, still drawn: its outline too.
+        f.outline = f.own.is_some()
+            && !own
+            && items[i].as_ref().is_some_and(|s| !s.item.ends_with("filled_map"))
+            && foil(game, items[i].as_ref());
+        f.start = None;
+        own
+    })
+}
+
+/// The game starts submitting an item.
+pub fn held_item_start(at: usize) {
+    FIRST_PERSON.with(|f| {
+        let mut f = f.borrow_mut();
+        if std::mem::take(&mut f.outline) {
+            f.start = Some(at);
+        }
+    });
+}
+
+/// The game has submitted an item: outlined when it is the held one.
+pub fn held_item_end(game: &crate::game::ClientGame<'_>, out: &mut Vec<sunrise_client::mesher::Vertex>) {
+    if let Some(at) = FIRST_PERSON.with(|f| f.borrow_mut().start.take()) {
+        let n = out.len();
+        outline(game, out, at, n);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mod's hooks (`src/lib.rs`) call these. The hooks see the game through the mod API's traits;
+// the game passes itself and its own draw contexts there, and nothing else implements them for a
+// hook call (`mod_api_fire_generated.rs` of this exact build), so they are read back as what they
+// are. A size that doesn't match means that no longer holds: the call is then left alone.
+
+type Ctx<'a, 'g, 'v> = crate::game::host::draw::GameBlockEntityDrawContext<'a, 'g, 'v>;
+
+fn game_of<'a>(host: &'a dyn ::mod_api::ClientHost) -> Option<&'a crate::game::ClientGame<'a>> {
+    if std::mem::size_of_val(host) != std::mem::size_of::<crate::game::ClientGame<'_>>() {
+        return None;
+    }
+    // SAFETY: see above; the shared borrow is the hook's own.
+    Some(unsafe { &*std::ptr::from_ref(host).cast::<crate::game::ClientGame<'a>>() })
+}
+
+/// Runs `f` with the game: a closure, so its lifetime can't be mixed with another's.
+fn with_game_mut(host: &mut dyn ::mod_api::ClientHost, f: impl FnOnce(&mut crate::game::ClientGame<'_>)) {
+    if std::mem::size_of_val(host) != std::mem::size_of::<crate::game::ClientGame<'_>>() {
+        return;
+    }
+    // SAFETY: see above; the exclusive borrow is the hook's own.
+    f(unsafe { &mut *std::ptr::from_mut(host).cast::<crate::game::ClientGame<'_>>() })
+}
+
+fn hooks() -> ::ans_beyond_mod::bridge::Bridge {
+    ::ans_beyond_mod::bridge::Bridge {
+        living: |host, event| {
+            let Some(game) = game_of(host) else { return };
+            if std::mem::size_of_val(&*event.draw) == std::mem::size_of::<Ctx>() {
+                // SAFETY: see above.
+                let draw = unsafe { &mut *std::ptr::from_mut(&mut *event.draw).cast::<Ctx>() };
+                draw_mob(game, event.entity, &mut *draw.surface, &mut event.cancelled);
+            }
+        },
+        player: |host, event| {
+            let Some(game) = game_of(host) else { return };
+            if std::mem::size_of_val(&*event.draw) == std::mem::size_of::<Ctx>() {
+                // SAFETY: see above.
+                let draw = unsafe { &mut *std::ptr::from_mut(&mut *event.draw).cast::<Ctx>() };
+                draw_player(game, event.player, event.who.local, &mut *draw.surface, &mut event.cancelled);
+            }
+        },
+        hand: |host, event| {
+            let Some(game) = game_of(host) else { return };
+            if std::mem::size_of_val(&*event.draw) == std::mem::size_of::<Ctx>() {
+                // SAFETY: see above.
+                let draw = unsafe { &mut *std::ptr::from_mut(&mut *event.draw).cast::<Ctx>() };
+                event.cancelled |= hand(game, event.render, draw.surface.vertices_mut());
+            }
+        },
+        visuals: |host, event| {
+            if let Some(game) = game_of(host) {
+                visuals(game, event.lights);
+            }
+        },
+        reload,
+        key: |host, event| {
+            let press = event.action == ::mod_api::KeyAction::Press;
+            with_game_mut(host, |game| menu_key(game, event.key, press));
+        },
+        menu_draw: |host, event| {
+            type Gui<'a, 'g> = crate::game::host::draw::GameDrawContext<'a, 'g>;
+            let Some(game) = game_of(host) else { return };
+            if std::mem::size_of_val(&*event.draw) == std::mem::size_of::<Gui>() {
+                // SAFETY: see above.
+                let draw = unsafe { &mut *std::ptr::from_mut(&mut *event.draw).cast::<Gui>() };
+                menu_draw(game, &mut *draw.surface, event.screen);
+            }
+        },
+        menu_click: |host, event| {
+            if let Some(game) = game_of(host) {
+                menu_click(game, event.button, event.screen.mouse, &mut event.cancelled);
+            }
+        },
+        menu_scroll: |host, event| {
+            if let Some(game) = game_of(host) {
+                menu_scroll(game, event.scroll, &mut event.cancelled);
+            }
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2721,11 +2813,6 @@ fn block_name(game: &crate::game::ClientGame<'_>, pos: [i32; 3]) -> String {
 /// The world is up with no screen, title, sign or book over it.
 fn playing(game: &crate::game::ClientGame<'_>) -> bool {
     game.client.screen == crate::game::client_side::Screen::Playing && game.client.title.0.is_none() && game.client.sign_edit.is_none() && game.client.book.is_none()
-}
-
-/// The render hooks are always wanted: the mod draws mobs and players there.
-pub fn listening() -> bool {
-    true
 }
 
 /// The mob is raising a shield: using an item whose use animation is blocking.
