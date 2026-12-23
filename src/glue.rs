@@ -7,6 +7,11 @@
 // list, the player model, the atlas, the entity draw's pose stack), which no hook exposes, so it is pinned there.
 
 use ::ans_beyond_mod::ans_beyond_engine;
+// Not used here. The game's module this one is compiled beside imports `sunrise_theme` whole, and
+// Starling's compile server gives a mod only the crates it finds named as `crate::` (tools/
+// android_native_sdk.py, `patched`): without this line the phone's build has no `sunrise_theme`.
+#[allow(unused_imports)]
+use ::sunrise_theme::css as _;
 use ans_beyond_engine::host::{Host, MobFrame};
 use ans_beyond_engine::molang::{Env, Expr, Scope, Value};
 use ans_beyond_engine::assets::Source;
