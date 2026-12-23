@@ -51,15 +51,15 @@ changes within a second).
 | Path | What |
 | --- | --- |
 | `sunrise-mod.toml` | Identity, the `[native]` pins, the support module and the mixins |
-| `src/lib.rs` | The mod's crate: carries the engine; uses no hooks of its own |
+| `src/lib.rs` | The mod's crate: carries the engine and the hooks, which call the support module through a table it installs on the first frame |
 | `src/engine/` | The Bedrock runtime, plain Rust with no dependencies |
 | `src/glue.rs` | The game side, compiled as `crate::game::client_side::native_block_entity_draw::ans_beyond` (`[[native.module]]`) |
 | `src/mixins/` | One helper per `[[native.mixin]]` row |
 
-The mixins patch the functions that fire the game's own hooks: `render_living_pre` (mobs),
-`render_player_pre` (players), `render_frame_pre`, `visuals`, `client_resources_reloaded`,
-`input_key` (the K key), the screen render, click and scroll hooks, and `hand_geometry` (first
-person). `mob_render_listened` is overwritten to say the render hooks are always wanted.
+Starling v0.9.3 lets a mod replace only some of its functions, so mobs, players, the hands, lights,
+the K key and the settings screen arrive through the game's hooks. The mixins cover the rest: the
+frame (`native_render_frame_pre`), vanilla's first person arm (`first_person_arm`) and the outline
+of a held item the game draws itself (`submit_item_world`).
 
 ## Performance
 
