@@ -1,13 +1,14 @@
-# Actions & Beyond for Horizon
+# Actions & Beyond for Starling
 
 Actions & Stuff's animated mobs, players and first person arms on
-[Horizon](https://playhorizon.dev). This native mod reimplements the Actions & Beyond 1.13 Fabric
+[Starling](https://github.com/starling-client/starling). This native mod reimplements the Actions & Beyond 1.13 Fabric
 port's Bedrock entity runtime in Rust: Molang, geometry, animations, animation and render
 controllers, attachables. The models, animations, textures and sounds come from your own copy of
 the mod, built into this mod's `assets/` on your computer.
 
-Version 1.2.0, for Minecraft 26.3, pinned to Horizon `0b14f8acfd97fa2c750e42795249dcc981178ca4`
-(Nightly 2026-11-18) and horizon-mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`.
+Version 1.2.0, for Minecraft 26.3, pinned to Starling v0.9.3
+(`e8f7d1528fd3384287110e52b62f770e0bae0df6`) and horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`.
 
 ## What it does
 
@@ -30,42 +31,32 @@ What it doesn't do (yet):
 - Particles from the pack's animations aren't drawn.
 - Additive and translucent layers (some glowing eyes) are left out; emissive layers draw full bright.
 - A few queries answer 0 (biome, some camera queries).
-- A solid colour outline on a dark item comes out darker than the colour picked: Horizon's item
+- A solid colour outline on a dark item comes out darker than the colour picked: the game's item
   shader multiplies it by the item's texture. The glint style doesn't have this limit.
 
-## Install
+## Build
 
-You need Horizon's launcher, and your own copy of the Actions & Beyond 1.13 Fabric jar
-(`ActionsAndStuff-1_13-port3.jar` or later).
+`cargo sunrise-mod build` in this folder writes the package under `target/sunrise-mod/`.
 
-1. Build the assets from your jar (Python 3 and Pillow), into this folder:
+Starling's compile service takes at most 32 MiB per request, so the packed mod has to stay under
+that. The PNGs are optimised without loss, and the pack's own enchantment glint textures
+(`textures/entity/attachable/glint/`) are left out: they are only used by the `ansglint` material,
+which is additive, and this port never draws additive layers (the game's glint is used instead).
 
-   ```
-   python3 tools/build_content.py <the jar unpacked> .
-   ```
-
-2. Pack the mod: `cargo horizon-mod build` writes `target/horizon-mod/ans_beyond.hmod`.
-3. Put it in the instance's `horizon-native-mods/` folder, turn it on (Mods page), and build
-   (Mods page, Build, then "I trust these mods: build"; or
-   `horizon-launcher native-build --trust-native-code`).
-4. Play. The settings are on the K screen and in `config/ans_beyond.txt` (written on first start;
-   the game reads changes within a second).
-
-Upgrading from 1.1 or earlier: remove `ans_beyond-*.hnmod` from `horizon-native-mods/` and
-`ans.hmod` from `horizon-mods/`. This one file replaces both.
+Settings are on the K screen and in `config/ans_beyond.txt` (written on first start; the game reads
+changes within a second).
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `horizon-mod.toml` | Identity, the `[native]` pins, the support module and the mixins |
+| `sunrise-mod.toml` | Identity, the `[native]` pins, the support module and the mixins |
 | `src/lib.rs` | The mod's crate: carries the engine; uses no hooks of its own |
 | `src/engine/` | The Bedrock runtime, plain Rust with no dependencies |
-| `src/glue.rs` | The game side, compiled as `crate::game::ans_beyond` (`[[native.module]]`) |
+| `src/glue.rs` | The game side, compiled as `crate::game::client_side::native_block_entity_draw::ans_beyond` (`[[native.module]]`) |
 | `src/mixins/` | One helper per `[[native.mixin]]` row |
-| `tools/` | `build_content.py` (assets from your jar) and preview tools |
 
-The mixins patch the functions that fire Horizon's own hooks: `render_living_pre` (mobs),
+The mixins patch the functions that fire the game's own hooks: `render_living_pre` (mobs),
 `render_player_pre` (players), `render_frame_pre`, `visuals`, `client_resources_reloaded`,
 `input_key` (the K key), the screen render, click and scroll hooks, and `hand_geometry` (first
 person). `mob_render_listened` is overwritten to say the render hooks are always wanted.
@@ -98,8 +89,7 @@ cargo run --release --example allmobs -- ../.. 1 idle         # every mob type
 cargo run --release --example bench -- ../..                  # what a draw costs
 ```
 
-The whole mod builds with the launcher against the pinned Nightly:
-`horizon-launcher native-build . --trust-native-code`.
+The whole mod builds with `cargo sunrise-mod build` against the pinned Starling.
 
 ## Licence and credits
 

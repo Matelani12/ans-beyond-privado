@@ -1,7 +1,7 @@
 id = "ans_beyond"
 name = "Actions & Beyond"
 version = "1.2.0"
-description = "Actions & Stuff's animated mobs, players and first person arms on Horizon: a Rust port of the Actions & Beyond 1.13 Fabric mod's Bedrock entity runtime. The models, animations, textures and sounds are Oreville Studios' Actions & Stuff, built from your own copy of the jar. Item effects (outline style, glow, glyphs, sparkles, coloured light) inspired by Jacaranda by Tixul and Godku, which belongs to them; none of Jacaranda's code, shaders or assets are here and it is not made or endorsed by them."
+description = "Actions & Stuff's animated mobs, players and first person arms on Starling: a Rust port of the Actions & Beyond 1.13 Fabric mod's Bedrock entity runtime. The models, animations, textures and sounds are Oreville Studios' Actions & Stuff, built from your own copy of the jar. Item effects (outline style, glow, glyphs, sparkles, coloured light) inspired by Jacaranda by Tixul and Godku, which belongs to them; none of Jacaranda's code, shaders or assets are here and it is not made or endorsed by them."
 authors = ["Oreville Studios (Actions & Stuff)", "ans-port contributors (Actions & Beyond)", "Actions & Beyond Horizon port contributors"]
 license = "MIT"
 credits = "Oreville Studios (Actions & Stuff: every model, animation, texture and sound); ans-port contributors (Actions & Beyond 1.13 Fabric port); Minecraft Ten font by SinMedia Studios; outline geometry after Enchantment Glint Outline (CC0); item effects inspired by Jacaranda by Tixul and Godku (theirs; none of it is here)."
@@ -13,25 +13,25 @@ namespaces = ["ans", "ans_ui"]
 
 [native]
 game = "26.3"
-sunrise = "0b14f8acfd97fa2c750e42795249dcc981178ca4"
+sunrise = "e8f7d1528fd3384287110e52b62f770e0bae0df6"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
 
-# The game side: reads Horizon's mob state for the Bedrock queries, feeds the engine, draws its
-# quads and plays the animations' sounds. Becomes `crate::game::ans_beyond`.
+# The game side: reads the game's mob state for the Bedrock queries, feeds the engine, draws its
+# quads and plays the animations' sounds. Becomes `crate::game::client_side::native_block_entity_draw::ans_beyond`.
 [[native.module]]
 id = "glue"
-file = "crates/horizon-client/src/game.rs"
+file = "crates/sunrise-client-gameplay/src/game/modding/native_block_entity_draw.rs"
 name = "ans_beyond"
 source = "src/glue.rs"
 
 # Mobs: Actions & Beyond's Bedrock model in place of vanilla's.
 [[native.mixin]]
 id = "mob"
-target = "horizon_client::game::native_hooks::render_living_pre::Game<'_>::native_render_living_pre"
+target = "sunrise_client_gameplay::game::native_hooks::render_living_pre::crate::game::ClientGame<'_>::native_render_living_pre"
 kind = "HEAD"
 helper = "src/mixins/mob.rs"
 bindings = [
-  { name = "game", ty = "&crate::game::Game<'_>", value = "self" },
+  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
   { name = "mob", ty = "&crate::game::MobRender<'_>", value = "entity" },
   { name = "draw", ty = "&mut crate::game::BlockEntityDraw", value = "&mut *draw" },
   { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
@@ -40,11 +40,11 @@ bindings = [
 # Players: A&B's player model with the player's own skin.
 [[native.mixin]]
 id = "player"
-target = "horizon_client::game::native_hooks::render_player_pre::Game<'_>::native_render_player_pre"
+target = "sunrise_client_gameplay::game::native_hooks::render_player_pre::crate::game::ClientGame<'_>::native_render_player_pre"
 kind = "HEAD"
 helper = "src/mixins/player.rs"
 bindings = [
-  { name = "game", ty = "&crate::game::Game<'_>", value = "self" },
+  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
   { name = "player", ty = "&crate::game::MobRender<'_>", value = "player" },
   { name = "who", ty = "&crate::game::PlayerRender<'_>", value = "who" },
   { name = "draw", ty = "&mut crate::game::BlockEntityDraw", value = "&mut *draw" },
@@ -54,33 +54,33 @@ bindings = [
 # The render hooks are asked only while something listens: this mod always does.
 [[native.mixin]]
 id = "listened"
-target = "horizon_client::game::native_mob_draw::Game<'_>::mob_render_listened"
+target = "sunrise_client_gameplay::game::client_side::native_mob_draw::crate::game::ClientGame<'_>::mob_render_listened"
 kind = "OVERWRITE"
 helper = "src/mixins/listened.rs"
 
 # Once a frame: forgets mobs out of view, plays the animations' sounds, item effects.
 [[native.mixin]]
 id = "frame"
-target = "horizon_client::game::native_hooks::render_frame_pre::Game<'_>::native_render_frame_pre"
+target = "sunrise_client_gameplay::game::native_hooks::render_frame_pre::crate::game::ClientGame<'_>::native_render_frame_pre"
 kind = "HEAD"
 helper = "src/mixins/frame.rs"
-bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
+bindings = [{ name = "game", ty = "&mut crate::game::ClientGame<'_>", value = "&mut *self" }]
 
 # Coloured light from enchanted held items.
 [[native.mixin]]
 id = "visuals"
-target = "horizon_client::game::native_hooks::base::Game<'_>::native_visuals"
+target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_visuals"
 kind = "HEAD"
 helper = "src/mixins/visuals.rs"
 bindings = [
-  { name = "game", ty = "&crate::game::Game<'_>", value = "self" },
+  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
   { name = "lights", ty = "&mut Vec<::mod_api::ColoredLight>", value = "&mut *lights" },
 ]
 
 # Resource packs changed: the Bedrock data is read again.
 [[native.mixin]]
 id = "reload"
-target = "horizon_client::game::native_hooks::base::Game<'_>::native_client_resources_reloaded"
+target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_client_resources_reloaded"
 kind = "HEAD"
 helper = "src/mixins/reload.rs"
 bindings = []
@@ -88,11 +88,11 @@ bindings = []
 # First person: A&B's arms replace vanilla's in the hand pass.
 [[native.mixin]]
 id = "hands"
-target = "horizon_client::game::frame_geometry::Game<'_>::hand_geometry"
+target = "sunrise_client_gameplay::game::client_side::frame_geometry::crate::game::ClientGame<'_>::hand_geometry"
 kind = "RETURN"
 helper = "src/mixins/hands.rs"
 bindings = [
-  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+  { name = "game", ty = "&mut crate::game::ClientGame<'_>", value = "&mut *self" },
   { name = "alpha", ty = "f64", value = "alpha" },
   { name = "value", ty = "(Vec<Vertex>, Vec<(u32, i32)>)", value = "$value" },
 ]
@@ -100,11 +100,11 @@ bindings = [
 # The menu key (K) opens the Actions & Stuff screen.
 [[native.mixin]]
 id = "menu_key"
-target = "horizon_client::game::native_hooks::input_key::Game<'_>::native_input_key"
+target = "sunrise_client_gameplay::game::native_hooks::input_key::crate::game::ClientGame<'_>::native_input_key"
 kind = "HEAD"
 helper = "src/mixins/menu_key.rs"
 bindings = [
-  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+  { name = "game", ty = "&mut crate::game::ClientGame<'_>", value = "&mut *self" },
   { name = "key", ty = "&str", value = "key" },
   { name = "action", ty = "::mod_api::KeyAction", value = "action" },
 ]
@@ -112,22 +112,22 @@ bindings = [
 # The Actions & Stuff screen: drawn, clicked and scrolled.
 [[native.mixin]]
 id = "menu_draw"
-target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_render_post"
+target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_screen_render_post"
 kind = "HEAD"
 helper = "src/mixins/menu_draw.rs"
 bindings = [
-  { name = "game", ty = "&crate::game::Game<'_>", value = "self" },
-  { name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *draw" },
+  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
+  { name = "batch", ty = "&mut sunrise_client::hud::HudBatch", value = "&mut *draw" },
   { name = "screen", ty = "&::mod_api::ScreenView<'_>", value = "screen" },
 ]
 
 [[native.mixin]]
 id = "menu_click"
-target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_mouse_button_pressed_pre"
+target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_screen_mouse_button_pressed_pre"
 kind = "HEAD"
 helper = "src/mixins/menu_click.rs"
 bindings = [
-  { name = "game", ty = "&crate::game::Game<'_>", value = "self" },
+  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
   { name = "screen", ty = "&::mod_api::ScreenView<'_>", value = "screen" },
   { name = "button", ty = "i32", value = "button" },
   { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
@@ -135,11 +135,11 @@ bindings = [
 
 [[native.mixin]]
 id = "menu_scroll"
-target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_mouse_scrolled_pre"
+target = "sunrise_client_gameplay::game::native_hooks::base::crate::game::ClientGame<'_>::native_screen_mouse_scrolled_pre"
 kind = "HEAD"
 helper = "src/mixins/menu_scroll.rs"
 bindings = [
-  { name = "game", ty = "&crate::game::Game<'_>", value = "self" },
+  { name = "game", ty = "&crate::game::ClientGame<'_>", value = "self" },
   { name = "scroll", ty = "[f64; 2]", value = "scroll" },
   { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
 ]

@@ -1,10 +1,10 @@
 // Actions & Beyond for Horizon: the game side, a support module (`[[native.module]]`) that
-// becomes `crate::game::ans_beyond`. It reads Horizon's mob state for the Bedrock queries, feeds
+// becomes `crate::game::client_side::native_block_entity_draw::ans_beyond`. It reads Horizon's mob state for the Bedrock queries, feeds
 // the engine (crate `ans_beyond_engine`, carried by this mod's crate), draws its quads through
 // `native_draw_quad`, and plays the sounds the animations fire.
 //
-// Built against Horizon Nightly 2026-11-18 (0b14f8a): it reads `Game`'s private state (the mob
-// list, the player model, the atlas), which no hook exposes, so it is pinned there.
+// Built against Starling v0.9.3 (e8f7d15): it reads `Game`'s private state (the mob
+// list, the player model, the atlas, the entity draw's pose stack), which no hook exposes, so it is pinned there.
 
 use ::ans_beyond_mod::ans_beyond_engine;
 use ans_beyond_engine::host::{Host, MobFrame};
@@ -14,6 +14,8 @@ use sunrise_client::mobs::Mob;
 use std::cell::RefCell;
 use ans_beyond_engine::render;
 use sunrise_client::items::ItemStack;
+use sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1 as _;
+use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
 
 pub const ID: &str = "ans_beyond";
 pub const NAME: &str = "Actions & Beyond";
@@ -32,7 +34,6 @@ thread_local! {
     /// The local player's Bedrock walk cycle (A&B's WalkAnimationMixin:
     /// `update(min(distance * 4, 1), 0.4, 1)` each tick): position, speed, tick.
     static WALK: RefCell<(f32, f32, f64)> = const { RefCell::new((0.0, 0.0, 0.0)) };
-    static SETTINGS_READ: RefCell<bool> = const { RefCell::new(false) };
 }
 
 /// The game's resources (vanilla, packs, then content mods) as the engine's
@@ -46,9 +47,9 @@ impl Source for Resources {
 
 /// The Bedrock queries for one mob, answered from Horizon's state.
 struct MobEnv<'a, 'g> {
-    game: &'a super::Game<'g>,
+    game: &'a crate::game::ClientGame<'g>,
     mob: Option<&'a Mob>,
-    render: &'a super::MobRender<'a>,
+    render: &'a crate::game::client_side::MobRender<'a>,
     who: Who<'a>,
 }
 
@@ -146,9 +147,9 @@ fn mob_query(m: &Mob, name: &str, args: &[Value], axis: f32) -> Value {
         "health" => num(f64::from(m.health)),
         "max_health" => num(f64::from(m.kind.max_health)),
         // As A&B's BedrockQueries: from the tick's movement, not velocity.
-        "vertical_speed" => num((m.position.y - m.previous.y) * 20.0),
+        "vertical_speed" => num((m.core.position.y - m.previous.y) * 20.0),
         "ground_speed" => {
-            let (dx, dz) = (m.position.x - m.previous.x, m.position.z - m.previous.z);
+            let (dx, dz) = (m.core.position.x - m.previous.x, m.core.position.z - m.previous.z);
             num((dx * dx + dz * dz).sqrt() * 20.0)
         }
         "yaw_speed" => {
@@ -157,8 +158,8 @@ fn mob_query(m: &Mob, name: &str, args: &[Value], axis: f32) -> Value {
             if d < -180.0 { d += 360.0 }
             num(f64::from(d))
         }
-        "position" => num(pick(m.position.x, m.position.y, m.position.z)),
-        "position_delta" => num(pick(m.position.x - m.previous.x, m.position.y - m.previous.y, m.position.z - m.previous.z)),
+        "position" => num(pick(m.core.position.x, m.core.position.y, m.core.position.z)),
+        "position_delta" => num(pick(m.core.position.x - m.previous.x, m.core.position.y - m.previous.y, m.core.position.z - m.previous.z)),
         "invulnerable_ticks" => num(f64::from(m.invulnerable)),
         "is_sneaking" => Value::bool(m.extra.crouching),
         "is_sprinting" => Value::bool(m.extra.sprinting),
@@ -294,7 +295,7 @@ fn mc_yaw(dx: f64, dz: f64) -> f64 {
 /// This window's player's worn armour (`game.armor`: head, chest, legs, feet)
 /// for `q.is_item_name_any('slot.armor.*', ...)` and `q.has_head_gear`: its
 /// model in Horizon carries no equipment.
-fn local_armor_query(game: &super::Game<'_>, name: &str, args: &[Value]) -> Option<Value> {
+fn local_armor_query(game: &crate::game::ClientGame<'_>, name: &str, args: &[Value]) -> Option<Value> {
     let worn = |i: usize| game.armor.get(i).and_then(|s| s.as_ref()).map(|s| s.item.to_string()).unwrap_or_default();
     match name {
         "has_head_gear" => Some(Value::bool(!worn(0).is_empty())),
@@ -318,7 +319,7 @@ fn names_match(id: &str, names: &[Value]) -> bool {
 
 /// The queries the third- and first-person envs answer the same way; None hands the
 /// query on.
-fn shared_query(game: &super::Game<'_>, w: &Who<'_>, name: &str, args: &[Value]) -> Option<Value> {
+fn shared_query(game: &crate::game::ClientGame<'_>, w: &Who<'_>, name: &str, args: &[Value]) -> Option<Value> {
     let num = |x: f64| Value::Num(x as f32);
     let arg = |i: usize| args.get(i).map(Value::num).unwrap_or(0.0);
     let cam = game.camera();
@@ -329,17 +330,17 @@ fn shared_query(game: &super::Game<'_>, w: &Who<'_>, name: &str, args: &[Value])
         // `position`): the body's tick position, for the local player too.
         "position" if w.mob.is_some() => {
             let m = w.mob.unwrap();
-            num([m.position.x, m.position.y, m.position.z][(arg(0) as usize).min(2)])
+            num([m.core.position.x, m.core.position.y, m.core.position.z][(arg(0) as usize).min(2)])
         }
         "position_delta" if w.mob.is_some() => {
             let m = w.mob.unwrap();
-            num([m.position.x - m.previous.x, m.position.y - m.previous.y, m.position.z - m.previous.z][(arg(0) as usize).min(2)])
+            num([m.core.position.x - m.previous.x, m.core.position.y - m.previous.y, m.core.position.z - m.previous.z][(arg(0) as usize).min(2)])
         }
         // A&B's own (the jar's): the entity's position at this tick, not
         // interpolated, per axis. The movement scripts take speed and
         // direction from its change between ticks.
         "ans_tick_position" => {
-            let p = w.mob.map_or(w.pos, |m| [m.position.x, m.position.y, m.position.z]);
+            let p = w.mob.map_or(w.pos, |m| [m.core.position.x, m.core.position.y, m.core.position.z]);
             num(p[(arg(0) as usize).min(2)])
         }
         // A&B's first person arm inertia option (on in the jar by default).
@@ -406,11 +407,11 @@ fn shared_query(game: &super::Game<'_>, w: &Who<'_>, name: &str, args: &[Value])
         "item_is_charged" => Value::bool(w.charged),
         "is_riding_any_entity_of_type" => {
             let Some(m) = w.mob else { return Some(Value::ZERO) };
-            let Some(v) = m.extra.mount.and_then(|v| game.mobs.iter().find(|x| x.id == v)) else { return Some(Value::ZERO) };
+            let Some(v) = m.extra.mount.and_then(|v| game.common.entities.mobs.iter().find(|x| x.core.id == v)) else { return Some(Value::ZERO) };
             Value::bool(args.iter().filter_map(Value::as_str).any(|k| *v.kind.id == *k || (k.ends_with("boat") && v.kind.id.ends_with("boat"))))
         }
         "ride_body_y_rotation" => {
-            let v = w.mob.and_then(|m| m.extra.mount).and_then(|v| game.mobs.iter().find(|x| x.id == v));
+            let v = w.mob.and_then(|m| m.extra.mount).and_then(|v| game.common.entities.mobs.iter().find(|x| x.core.id == v));
             num(v.map_or(0.0, |v| f64::from(v.body_yaw)))
         }
         "relative_block_has_any_tag" | "relative_block_has_all_tags" => {
@@ -440,7 +441,7 @@ fn shared_query(game: &super::Game<'_>, w: &Who<'_>, name: &str, args: &[Value])
         }
         "movement_direction" => {
             let Some(m) = w.mob else { return Some(Value::ZERO) };
-            let (dx, dz) = (m.position.x - m.previous.x, m.position.z - m.previous.z);
+            let (dx, dz) = (m.core.position.x - m.previous.x, m.core.position.z - m.previous.z);
             let l = dx.hypot(dz);
             if l < 1e-4 {
                 Value::ZERO
@@ -457,23 +458,8 @@ fn shared_query(game: &super::Game<'_>, w: &Who<'_>, name: &str, args: &[Value])
     })
 }
 
-fn mob_by_id<'a>(game: &'a super::Game<'_>, id: u32) -> Option<&'a Mob> {
-    game.mobs.iter().find(|m| m.id == id && !m.removed)
-}
-
-fn load_settings(game: &super::Game<'_>, host: &mut Host) {
-    SETTINGS_READ.with(|r| {
-        if *r.borrow() {
-            return;
-        }
-        *r.borrow_mut() = true;
-        for d in host.settings.defs.clone() {
-            if let Some(v) = game.setting(ID, &setting_key(&d.id)) {
-                host.settings.chosen.insert(d.id.clone(), v);
-            }
-        }
-    });
-    apply_txt(host);
+fn mob_by_id<'a>(game: &'a crate::game::ClientGame<'_>, id: u32) -> Option<&'a Mob> {
+    game.common.entities.mobs.iter().find(|m| m.core.id == id && !m.removed)
 }
 
 /// `config/ans_beyond.txt`: the player's own settings, as `key = value` lines
@@ -534,7 +520,7 @@ thread_local! {
 }
 
 fn config_path() -> Option<std::path::PathBuf> {
-    super::Game::native_config_dir().ok().map(|d| d.join("ans_beyond.txt"))
+    sunrise_gameplay_common::game::native_hooks::config_dir(&sunrise_gameplay_common::game::game_dir()).ok().map(|d| d.join("ans_beyond.txt"))
 }
 
 fn config() -> Cfg {
@@ -678,7 +664,7 @@ thread_local! {
     static SIZES_KNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn composite_sizes(game: &super::Game<'_>, host: &mut Host) {
+fn composite_sizes(game: &crate::game::ClientGame<'_>, host: &mut Host) {
     // Every mob's draw asks: once all are known, nothing to do.
     if SIZES_KNOWN.with(|k| k.get()) {
         return;
@@ -710,8 +696,8 @@ fn change_color(mob: Option<&Mob>, kind: &str, age: f32) -> u32 {
 /// `render_living_pre`: draws `render`'s mob with its Bedrock model when the content has a
 /// bundle for its type, and cancels vanilla's.
 pub fn draw_mob(
-    game: &super::Game<'_>,
-    render: &super::MobRender<'_>,
+    game: &crate::game::ClientGame<'_>,
+    render: &crate::game::client_side::MobRender<'_>,
     draw: &mut super::BlockEntityDraw,
     drawn: &mut bool,
 ) {
@@ -725,8 +711,8 @@ pub fn draw_mob(
 }
 
 fn draw_with(
-    game: &super::Game<'_>,
-    render: &super::MobRender<'_>,
+    game: &crate::game::ClientGame<'_>,
+    render: &crate::game::client_side::MobRender<'_>,
     mob: Option<&Mob>,
     skin: Option<&str>,
     local: bool,
@@ -736,7 +722,7 @@ fn draw_with(
     let src = Resources(game.pack.source.clone());
     let a = f64::from(render.partial);
     let pos = mob.map_or([0.0; 3], |m| {
-        let p = m.previous.lerp(m.position, a);
+        let p = m.previous.lerp(m.core.position, a);
         [p.x, p.y, p.z]
     });
     let stacks = mob.map(|m| m.equipment_stacks());
@@ -744,7 +730,7 @@ fn draw_with(
     let (hands, using_ticks, blocking) = if local {
         let items = game.visible_hand_items();
         let id = |i: usize| items[i].as_ref().map(|s| s.item.to_string()).unwrap_or_default();
-        let pm = game.player_model.as_ref();
+        let pm = game.client.player_model.as_ref();
         ([id(0), id(1)], pm.map_or(0, |m| m.extra.using_item), pm.is_some_and(blocking))
     } else {
         ([hand(0), hand(1)], mob.map_or(0, |m| m.extra.using_item), mob.is_some_and(blocking))
@@ -777,7 +763,7 @@ fn draw_with(
     let (fall_flying, velocity) = if local && let Some(p) = game.player.as_ref() {
         (p.fall_flying, [p.velocity.x, p.velocity.y, p.velocity.z])
     } else {
-        mob.map_or((false, [0.0; 3]), |m| (m.extra.fall_flying, [m.velocity.x, m.velocity.y, m.velocity.z]))
+        mob.map_or((false, [0.0; 3]), |m| (m.extra.fall_flying, [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z]))
     };
     // The elytra is drawn by the jar's attachable for the chest slot.
     let chest_elytra = if local {
@@ -791,7 +777,7 @@ fn draw_with(
     HOST.with(|h| {
         let mut host = h.borrow_mut();
         host.load_settings(&src);
-        load_settings(game, &mut host);
+        apply_txt(&mut host);
         if !host.handles(&src, render.kind) {
             return;
         }
@@ -918,7 +904,7 @@ fn draw_with(
 }
 
 /// Whether `stack` has the enchantment glint (`ItemStack.hasFoil`).
-fn foil(game: &super::Game<'_>, stack: Option<&ItemStack>) -> bool {
+fn foil(game: &crate::game::ClientGame<'_>, stack: Option<&ItemStack>) -> bool {
     stack.is_some_and(|s| s.has_foil(game.res.items().enchantments.props.get(&*s.item).and_then(|p| p.glint)))
 }
 
@@ -928,7 +914,7 @@ fn foil(game: &super::Game<'_>, stack: Option<&ItemStack>) -> bool {
 /// layers are additive, which this drawing can't blend.
 /// `glint`: quad ranges to give the glint, each tagged (0 and 1 the hands,
 /// 2 to 5 the worn armour pieces); returns each tag's vertices.
-fn draw_quads(game: &super::Game<'_>, draw: &mut super::BlockEntityDraw, quads: &[render::Quad], light: u32, glint: &[(usize, (usize, usize))]) -> [Option<(usize, usize)>; 6] {
+fn draw_quads(game: &crate::game::ClientGame<'_>, draw: &mut super::BlockEntityDraw, quads: &[render::Quad], light: u32, glint: &[(usize, (usize, usize))]) -> [Option<(usize, usize)>; 6] {
     let g = game.glint();
     let mut spans: [Option<(usize, usize)>; 6] = [None; 6];
     for (i, q) in quads.iter().enumerate() {
@@ -971,7 +957,7 @@ const OUTLINE_COLORS: [(&str, u32); 10] = [
 ];
 
 /// The outline colour now (0xRRGGBB): rainbow cycles every 0.6 s.
-fn outline_rgb(game: &super::Game<'_>) -> u32 {
+fn outline_rgb(game: &crate::game::ClientGame<'_>) -> u32 {
     let i = config().outline_color.round() as usize;
     if i + 1 < OUTLINE_COLORS.len() {
         return OUTLINE_COLORS[i].1;
@@ -996,7 +982,7 @@ fn outline_rgb(game: &super::Game<'_>) -> u32 {
 /// mod's default): the copies dark with the game's glint over them; "solid":
 /// in the outline colour. With `enchant_outline_item_glint` off (the mod's
 /// `removeRenderPass`), the item itself loses its glint: the outline shows it.
-fn outline(game: &super::Game<'_>, verts: &mut Vec<sunrise_client::mesher::Vertex>, a: usize, b: usize) {
+fn outline(game: &crate::game::ClientGame<'_>, verts: &mut Vec<sunrise_client::mesher::Vertex>, a: usize, b: usize) {
     let cfg = config();
     if b <= a || b > verts.len() {
         return;
@@ -1019,7 +1005,7 @@ fn outline(game: &super::Game<'_>, verts: &mut Vec<sunrise_client::mesher::Verte
 /// the item's size, in `rgb`, with the game's glint over it if `glinted`;
 /// `strip_glint` takes the item's own glint off.
 #[allow(clippy::too_many_arguments)]
-fn shell(game: &super::Game<'_>, verts: &mut Vec<sunrise_client::mesher::Vertex>, a: usize, b: usize, width: f32, rgb: u32, glinted: bool, strip_glint: bool) {
+fn shell(game: &crate::game::ClientGame<'_>, verts: &mut Vec<sunrise_client::mesher::Vertex>, a: usize, b: usize, width: f32, rgb: u32, glinted: bool, strip_glint: bool) {
     if b <= a || b > verts.len() {
         return;
     }
@@ -1106,7 +1092,7 @@ fn shell(game: &super::Game<'_>, verts: &mut Vec<sunrise_client::mesher::Vertex>
 /// `ItemInHandLayer` does at the arm: the game draws no held items for a mob a
 /// mod draws itself. `hands` are the engine's frames (see `Host::hands`).
 fn draw_hand_items(
-    game: &super::Game<'_>,
+    game: &crate::game::ClientGame<'_>,
     draw: &mut super::BlockEntityDraw,
     hands: [Option<render::Mat4>; 2],
     items: [Option<&ItemStack>; 2],
@@ -1162,7 +1148,7 @@ fn draw_hand_items(
 /// A trace in the game log (latest.log) while the local player holds an item
 /// named `ans_debug`: the walk and turn variables of A&B's scripts and what
 /// the game answered, about twice a second.
-fn trace(game: &super::Game<'_>, host: &Host, id: u32, who: &Who<'_>, view: &str) {
+fn trace(game: &crate::game::ClientGame<'_>, host: &Host, id: u32, who: &Who<'_>, view: &str) {
     let named = game.visible_hand_items()[0]
         .as_ref()
         .and_then(|s| s.data())
@@ -1184,10 +1170,10 @@ fn trace(game: &super::Game<'_>, host: &Host, id: u32, who: &Who<'_>, view: &str
         &["esnrkj", "lzwweo", "cknrcn", "mrmeib", "sfdeke", "nqexps", "eqhdel", "tjbdov", "nwocdu", "txtwqb", "iajodc", "qpjczw", "tnlxsa"],
     );
     let (pos, prev) = who.mob.map_or(([0.0; 3], [0.0; 3]), |m| {
-        ([m.position.x, m.position.y, m.position.z], [m.previous.x, m.previous.y, m.previous.z])
+        ([m.core.position.x, m.core.position.y, m.core.position.z], [m.previous.x, m.previous.y, m.previous.z])
     });
     // Sprites the game's atlas doesn't have draw nothing (`native_draw_quad`).
-    let mut missing: Vec<&str> = host.quads.iter().map(|q| &*q.sprite).filter(|s| !game.gui.atlas.sprites.contains_key(*s)).collect();
+    let mut missing: Vec<&str> = host.quads.iter().map(|q| &*q.sprite).filter(|s| !game.client.gui.atlas.sprites.contains_key(*s)).collect();
     missing.sort_unstable();
     missing.dedup();
     let p = game.player.as_ref();
@@ -1211,8 +1197,8 @@ fn trace(game: &super::Game<'_>, host: &Host, id: u32, who: &Who<'_>, view: &str
 
 /// `render_player_pre`: a player with A&B's player model and its skin.
 pub fn draw_player(
-    game: &super::Game<'_>,
-    render: &super::MobRender<'_>,
+    game: &crate::game::ClientGame<'_>,
+    render: &crate::game::client_side::MobRender<'_>,
     is_local: bool,
     draw: &mut super::BlockEntityDraw,
     drawn: &mut bool,
@@ -1223,7 +1209,7 @@ pub fn draw_player(
     // Our own player in third person is the game's `player_model` (the game
     // says which player is this window's: `NativePlayerRender.local`; the
     // model's id is not the player's entity id).
-    let own = game.player_model.as_ref().filter(|m| is_local || m.id == render.id);
+    let own = game.client.player_model.as_ref().filter(|m| is_local || m.core.id == render.id);
     let local = own.is_some();
     let mob = own.or_else(|| mob_by_id(game, render.id));
     let skin = mob.and_then(|m| m.skin.clone()).unwrap_or_else(|| "entity/player/wide/steve".into());
@@ -1231,7 +1217,7 @@ pub fn draw_player(
 }
 
 /// `render_frame_pre`: a new frame, and the sounds the animations fired.
-pub fn frame(game: &mut super::Game<'_>) {
+pub fn frame(game: &mut crate::game::ClientGame<'_>) {
     menu_frame(game);
     if game.on(ID) {
         item_effects(game);
@@ -1245,7 +1231,7 @@ pub fn frame(game: &mut super::Game<'_>) {
         return;
     }
     for s in sounds {
-        let at = mob_by_id(game, s.mob).map(|m| [m.position.x, m.position.y, m.position.z]);
+        let at = mob_by_id(game, s.mob).map(|m| [m.core.position.x, m.core.position.y, m.core.position.z]);
         if let Some(at) = at {
             let _ = game.play_local_sound(&::mod_api::SoundPlay::at(&s.event, ::mod_api::SoundSource::Neutral, at), 0);
         }
@@ -1254,18 +1240,18 @@ pub fn frame(game: &mut super::Game<'_>) {
 
 /// Where the local player's hand `i` (0 right, 1 left) holds an item in the
 /// world, near enough for particles and light: in front of and below the eyes.
-fn hand_at(game: &super::Game<'_>, i: usize) -> Option<[f64; 3]> {
-    let p = game.native_player()?;
-    let (yaw, pitch) = ((p.yaw as f64).to_radians(), (p.pitch as f64).to_radians());
+fn hand_at(game: &crate::game::ClientGame<'_>, i: usize) -> Option<[f64; 3]> {
+    let p = game.common.player.as_ref()?;
+    let (yaw, pitch) = (f64::from(game.common.yaw).to_radians(), f64::from(game.common.pitch).to_radians());
     let fwd = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
     let side = if i == 0 { 1.0 } else { -1.0 };
     let right = [-yaw.cos() * side, 0.0, -yaw.sin() * side];
-    let eye = [p.x, p.y + 1.62, p.z];
+    let eye = [p.position.x, p.position.y + 1.62, p.position.z];
     Some(std::array::from_fn(|k| eye[k] + fwd[k] * 0.55 + right[k] * 0.35 - if k == 1 { 0.4 } else { 0.0 }))
 }
 
 /// The enchanted items the local player holds: each hand's, by `foil`.
-fn enchanted_hands(game: &super::Game<'_>) -> [bool; 2] {
+fn enchanted_hands(game: &crate::game::ClientGame<'_>) -> [bool; 2] {
     let items = game.visible_hand_items();
     [0, 1].map(|i| foil(game, items[i].as_ref()))
 }
@@ -1274,7 +1260,7 @@ fn enchanted_hands(game: &super::Game<'_>) -> [bool; 2] {
 /// Tixul and Godku; none of its code or assets): enchanting table glyphs
 /// flying into an enchanted held item and sparkles in the outline colour
 /// round it, at `enchant_glyph_rate` a second.
-fn item_effects(game: &mut super::Game<'_>) {
+fn item_effects(game: &mut crate::game::ClientGame<'_>) {
     use sunrise_client::particles::{ParticleOptions, ParticleType};
     thread_local! {
         static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
@@ -1294,7 +1280,7 @@ fn item_effects(game: &mut super::Game<'_>) {
     let due = DUE.with(|d| d.get()) + dt * cfg.glyph_rate;
     let n = (due.floor() as u32).min(8);
     DUE.with(|d| d.set(due - n as f32));
-    let mut rand = || {
+    let rand = || {
         SEED.with(|s| {
             let mut x = s.get();
             x ^= x << 13;
@@ -1328,7 +1314,7 @@ fn item_effects(game: &mut super::Game<'_>) {
 
 /// `native_visuals`: an enchanted held item lights the world round the
 /// player in the outline colour (`enchant_light`).
-pub fn visuals(game: &super::Game<'_>, lights: &mut Vec<::mod_api::ColoredLight>) {
+pub fn visuals(game: &crate::game::ClientGame<'_>, lights: &mut Vec<::mod_api::ColoredLight>) {
     let cfg = config();
     if !cfg.item_light || !game.on(ID) {
         return;
@@ -1353,40 +1339,9 @@ pub fn reload() {
     MENU.with(|m| m.borrow_mut().rows = None);
 }
 
-/// Options > Mods: the settings page lists A&B's pack settings, each a
-/// button that steps through its options.
-pub fn settings_buttons(game: &super::Game<'_>, buttons: &mut Vec<String>) {
-    let src = Resources(game.pack.source.clone());
-    HOST.with(|h| {
-        let mut host = h.borrow_mut();
-        host.load_settings(&src);
-        load_settings(game, &mut host);
-        for d in &host.settings.defs {
-            let v = host.settings.value(&d.id).unwrap_or("").to_string();
-            buttons.push(format!("{}: {}", d.readable.replace('_', " "), v));
-        }
-    });
-}
-
-pub fn settings_click(game: &super::Game<'_>, button: usize) {
-    HOST.with(|h| {
-        let mut host = h.borrow_mut();
-        let Some(d) = host.settings.defs.get(button).cloned() else { return };
-        let options: Vec<String> = if d.toggle { vec!["true".into(), "false".into()] } else { d.options.clone() };
-        if options.is_empty() {
-            return;
-        }
-        let cur = host.settings.value(&d.id).unwrap_or("").to_string();
-        let next = options.iter().position(|o| *o == cur).map(|i| (i + 1) % options.len()).unwrap_or(0);
-        host.settings.chosen.insert(d.id.clone(), options[next].clone());
-        game.set_setting(ID, &setting_key(&d.id), &options[next]);
-    });
-}
-
-
 /// The local player's queries in first person, from Horizon's movement.
 struct LocalEnv<'a, 'g> {
-    game: &'a super::Game<'g>,
+    game: &'a crate::game::ClientGame<'g>,
     items: &'a [Option<sunrise_client::items::ItemStack>; 2],
     walk: (f32, f32),
     who: Who<'a>,
@@ -1455,12 +1410,12 @@ impl Env for LocalEnv<'_, '_> {
 /// A held item's attachable that uses a texture the game's atlas lacks would
 /// draw nothing (`native_draw_quad` skips it): drop it, so the item is drawn
 /// as the game draws it, at A&B's hand.
-fn drop_undrawable(game: &super::Game<'_>, host: &mut Host) {
+fn drop_undrawable(game: &crate::game::ClientGame<'_>, host: &mut Host) {
     for slot in 0..2 {
         let (a, b) = host.att_quads[slot];
         // An empty sprite is a quad left out on purpose (a glow half with no
         // glow, a model the camera is inside).
-        if host.quads[a..b].iter().any(|q| !q.sprite.is_empty() && !game.gui.atlas.sprites.contains_key(&*q.sprite)) {
+        if host.quads[a..b].iter().any(|q| !q.sprite.is_empty() && !game.client.gui.atlas.sprites.contains_key(&*q.sprite)) {
             host.drop_attachable(slot);
         }
     }
@@ -1541,7 +1496,7 @@ fn hide_through_camera(host: &mut Host) {
 /// `v.is_tooting_goat_horn` and `v.is_using_brush`.
 #[allow(clippy::too_many_arguments)]
 fn player_vars(
-    game: &super::Game<'_>,
+    game: &crate::game::ClientGame<'_>,
     main: Option<&ItemStack>,
     off: Option<&ItemStack>,
     pitch: f32,
@@ -1601,7 +1556,7 @@ fn run_hands(n: usize, items: [Option<&ItemStack>; 2]) -> Option<Vec<(usize, boo
 
 /// Advances the local player's walk cycle to `ticks`, as vanilla's
 /// `WalkAnimationState.update` does once a tick.
-fn local_walk(game: &super::Game<'_>, ticks: f64) -> (f32, f32) {
+fn local_walk(game: &crate::game::ClientGame<'_>, ticks: f64) -> (f32, f32) {
     let moved = game.player.as_ref().map_or(0.0, |p| {
         (p.velocity.x * p.velocity.x + p.velocity.z * p.velocity.z).sqrt() as f32
     });
@@ -1626,7 +1581,7 @@ fn local_walk(game: &super::Game<'_>, ticks: f64) -> (f32, f32) {
 /// Held items stay vanilla's for now. Built as A&B's `FirstPerson.draw`:
 /// the player model drawn at the camera, 1.62 below the eye.
 pub fn first_person(
-    game: &mut super::Game<'_>,
+    game: &mut crate::game::ClientGame<'_>,
     alpha: f64,
     value: (Vec<sunrise_client::mesher::Vertex>, Vec<(u32, i32)>),
 ) -> (Vec<sunrise_client::mesher::Vertex>, Vec<(u32, i32)>) {
@@ -1650,14 +1605,15 @@ pub fn first_person(
     ];
     {
         let p = game.player.as_ref();
-        let using = game.player_model.as_ref().map_or(0, |m| m.extra.using_item);
+        let using = game.client.player_model.as_ref().map_or(0, |m| m.extra.using_item);
         let velocity = p.map_or([0.0; 3], |p| [p.velocity.x, p.velocity.y, p.velocity.z]);
         vars.extend(player_vars(game, items[0].as_ref(), items[1].as_ref(), game.pitch, p.is_some_and(|p| p.fall_flying), velocity, using));
     }
-    let heights = game.heights.interpolated(a);
+    let heights = game.client.heights.interpolated(a);
     let context = [("player_arm_height", heights[0]), ("player_offhand_arm_height", heights[1])];
     let src = Resources(game.pack.source.clone());
     let skin = game
+        .client
         .player_model
         .as_ref()
         .and_then(|m| m.skin.clone())
@@ -1670,7 +1626,7 @@ pub fn first_person(
     HOST.with(|h| {
         let mut host = h.borrow_mut();
         host.load_settings(&src);
-        load_settings(game, &mut host);
+        apply_txt(&mut host);
         host.set_attachables(config().attachables);
         let held_ids = [0, 1].map(|i| items[i].as_ref().map(|s| s.item.to_string()).unwrap_or_default());
         let frame = MobFrame {
@@ -1686,7 +1642,7 @@ pub fn first_person(
             worn: [""; 4],
         };
         let eye = game.eye_position().unwrap_or_default();
-        let pm = game.player_model.as_ref();
+        let pm = game.client.player_model.as_ref();
         let using = pm.map_or(0, |m| m.extra.using_item);
         let id = |i: usize| items[i].as_ref().map(|s| s.item.to_string()).unwrap_or_default();
         let who = Who {
@@ -1695,7 +1651,7 @@ pub fn first_person(
             body_yaw: game.yaw,
             head_yaw: game.yaw,
             pitch: game.pitch,
-            mob: game.player_model.as_ref(),
+            mob: game.client.player_model.as_ref(),
             hands: [id(0), id(1)],
             hotbar: Some(&game.inventory[..9.min(game.inventory.len())]),
             using_ticks: using,
@@ -1773,7 +1729,7 @@ pub fn first_person(
     let eye = game.eye_position().unwrap_or_default();
     let light = game.world.light(eye[0].floor() as i32, eye[1].floor() as i32, eye[2].floor() as i32);
     let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-    let to_world = game.sway.to_world(a, &game.view)
+    let to_world = game.client.sway.to_world(a, &game.client.view)
         * glam::Mat4::from_translation({
             // `fp_arm_offset_*` in ans_beyond.txt: moves A&B's first person arms (view space, blocks).
             let o = config().fp_arm_offset;
@@ -2054,7 +2010,7 @@ fn plain(s: &str) -> String {
 }
 
 /// The jar's settings with their English names, read once.
-fn pack_rows(game: &super::Game<'_>) -> Vec<PackRow> {
+fn pack_rows(game: &crate::game::ClientGame<'_>) -> Vec<PackRow> {
     if let Some(r) = MENU.with(|m| m.borrow().rows.clone()) {
         return r;
     }
@@ -2177,7 +2133,7 @@ fn port_flag(key: &str) -> bool {
 }
 
 /// `native_key`: the menu key opens the screen while playing, and closes it.
-pub fn menu_key(game: &mut super::Game<'_>, key: &str, pressed: bool) {
+pub fn menu_key(game: &mut crate::game::ClientGame<'_>, key: &str, pressed: bool) {
     if !pressed || !game.on(ID) || key != config().menu_key {
         return;
     }
@@ -2197,7 +2153,7 @@ pub fn menu_key(game: &mut super::Game<'_>, key: &str, pressed: bool) {
 }
 
 /// From `frame`: a Done click closes the screen (the click hook can't).
-fn menu_frame(game: &mut super::Game<'_>) {
+fn menu_frame(game: &mut crate::game::ClientGame<'_>) {
     let (close, sounds) = MENU.with(|m| {
         let mut m = m.borrow_mut();
         (std::mem::take(&mut m.close), std::mem::take(&mut m.sounds))
@@ -2212,7 +2168,7 @@ fn menu_frame(game: &mut super::Game<'_>) {
 }
 
 /// One of the jar's interface sounds, heard where the player is.
-fn ui_sound(game: &mut super::Game<'_>, event: &str) {
+fn ui_sound(game: &mut crate::game::ClientGame<'_>, event: &str) {
     if let Some(at) = game.eye_position() {
         let mut play = ::mod_api::SoundPlay::at(event, ::mod_api::SoundSource::Ui, at);
         play.volume = 0.5;
@@ -2223,7 +2179,7 @@ fn ui_sound(game: &mut super::Game<'_>, event: &str) {
 /// The skin's front, flat (as the skin screen's preview): head and hat,
 /// body and jacket, arms and sleeves, legs and trousers. `px` GUI pixels a
 /// skin pixel; `at` the head's top left.
-fn draw_skin(game: &super::Game<'_>, b: &mut sunrise_client::hud::HudBatch, skin: &str, at: [f32; 2], px: f32) {
+fn draw_skin(game: &crate::game::ClientGame<'_>, b: &mut sunrise_client::hud::HudBatch, skin: &str, at: [f32; 2], px: f32) {
     let slim = skin.contains("/slim/");
     let aw = if slim { 3.0 } else { 4.0 };
     let [x, y] = at;
@@ -2284,19 +2240,19 @@ fn ten_style() -> sunrise_client::text::Style {
     sunrise_client::text::Style { font: ten.then(|| "ans_ui:ten".to_string()), ..Default::default() }
 }
 
-fn ui_text_width(game: &super::Game<'_>, s: &str) -> f32 {
+fn ui_text_width(game: &crate::game::ClientGame<'_>, s: &str) -> f32 {
     let t = sunrise_client::text::Text::styled(s, ten_style());
-    game.gui.atlas.font.width_text(&t)
+    game.client.gui.atlas.font.width_text(&t)
 }
 
-fn ui_text(game: &super::Game<'_>, b: &mut sunrise_client::hud::HudBatch, s: &str, at: [f32; 2], rgb: u32, shadow: bool) {
+fn ui_text(game: &crate::game::ClientGame<'_>, b: &mut sunrise_client::hud::HudBatch, s: &str, at: [f32; 2], rgb: u32, shadow: bool) {
     let t = sunrise_client::text::Text::styled(s, ten_style());
     let [_, r, g, bl] = rgb.to_be_bytes();
-    b.text_styled(&game.gui.atlas, &t, at[0], at[1], sunrise_client::hud::rgba(r, g, bl, 0xFF), shadow);
+    b.text_styled(&game.client.gui.atlas, &t, at[0], at[1], sunrise_client::hud::rgba(r, g, bl, 0xFF), shadow);
 }
 
 /// `s` cut to `w` pixels, with an ellipsis when cut.
-fn fit(game: &super::Game<'_>, s: &str, w: f32) -> String {
+fn fit(game: &crate::game::ClientGame<'_>, s: &str, w: f32) -> String {
     if ui_text_width(game, s) <= w {
         return s.to_string();
     }
@@ -2308,7 +2264,7 @@ fn fit(game: &super::Game<'_>, s: &str, w: f32) -> String {
 }
 
 /// `s` in lines of at most `w` pixels (at most `max`; the last one cut).
-fn wrap(game: &super::Game<'_>, s: &str, w: f32, max: usize) -> Vec<String> {
+fn wrap(game: &crate::game::ClientGame<'_>, s: &str, w: f32, max: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in s.split_whitespace() {
@@ -2330,7 +2286,7 @@ fn wrap(game: &super::Game<'_>, s: &str, w: f32, max: usize) -> Vec<String> {
     lines
 }
 
-fn icon(game: &super::Game<'_>, b: &mut sunrise_client::hud::HudBatch, name: &str, at: [f32; 2], size: f32) {
+fn icon(game: &crate::game::ClientGame<'_>, b: &mut sunrise_client::hud::HudBatch, name: &str, at: [f32; 2], size: f32) {
     if let Some(i) = ICONS.iter().position(|n| *n == name) {
         game.native_sprite(b, "ans_ui:gui/icons", [i as f32 * 16.0, 0.0, 16.0, 16.0], [at[0], at[1], size, size], None);
     }
@@ -2422,13 +2378,13 @@ fn cat_rows(rows: &[PackRow], cat: usize) -> Vec<UiRow> {
 }
 
 /// `native_screen_render_post`: draws the screen when it is ours.
-pub fn menu_draw(game: &super::Game<'_>, b: &mut sunrise_client::hud::HudBatch, screen: &::mod_api::ScreenView<'_>) {
+pub fn menu_draw(game: &crate::game::ClientGame<'_>, b: &mut sunrise_client::hud::HudBatch, screen: &::mod_api::ScreenView<'_>) {
     if game.mod_screen() != Some(ID) {
         return;
     }
     // Is the Ten font there? A font the game doesn't have draws as boxes.
     if MENU.with(|m| m.borrow().ten.is_none()) {
-        let f = &game.gui.atlas.font;
+        let f = &game.client.gui.atlas.font;
         let ten = format!("{:?}", f.glyph_in("ans_ui:ten", 'A')) != format!("{:?}", f.glyph_in("ans_ui:no_such_font", 'A'));
         MENU.with(|m| m.borrow_mut().ten = Some(ten));
     }
@@ -2492,7 +2448,7 @@ pub fn menu_draw(game: &super::Game<'_>, b: &mut sunrise_client::hud::HudBatch, 
         let sy = y0 + 4.0 + ((seed / 1000) % 1000) as f32 / 1000.0 * (h - 8.0);
         game.native_fill(b, [sx.floor(), sy.floor(), 1.0, 1.0], if seed % 3 == 0 { 0x80FF_FFFF } else { 0x40FF_FFFF });
     }
-    let skin = game.player_model.as_ref().and_then(|m| m.skin.clone()).unwrap_or_else(|| "entity/player/wide/steve".into());
+    let skin = game.client.player_model.as_ref().and_then(|m| m.skin.clone()).unwrap_or_else(|| "entity/player/wide/steve".into());
     let px = ((pw - 30.0) / 16.0).min((h - 96.0) / 32.0).floor().clamp(2.0, 7.0);
     let skin_y = y0 + 16.0;
     draw_skin(game, b, &skin, [px0 + (pw - 16.0 * px) / 2.0, skin_y], px);
@@ -2647,7 +2603,7 @@ pub fn menu_draw(game: &super::Game<'_>, b: &mut sunrise_client::hud::HudBatch, 
 }
 
 /// `native_screen_mouse_button_pressed_pre` on our screen: a button.
-pub fn menu_click(game: &super::Game<'_>, button: i32, mouse: [f32; 2], canceled: &mut bool) {
+pub fn menu_click(game: &crate::game::ClientGame<'_>, button: i32, mouse: [f32; 2], canceled: &mut bool) {
     if game.mod_screen() != Some(ID) {
         return;
     }
@@ -2739,7 +2695,7 @@ pub fn menu_click(game: &super::Game<'_>, button: i32, mouse: [f32; 2], canceled
 }
 
 /// `native_screen_mouse_scrolled_pre` on our screen: the settings scroll.
-pub fn menu_scroll(game: &super::Game<'_>, scroll: [f64; 2], canceled: &mut bool) {
+pub fn menu_scroll(game: &crate::game::ClientGame<'_>, scroll: [f64; 2], canceled: &mut bool) {
     if game.mod_screen() != Some(ID) {
         return;
     }
@@ -2751,20 +2707,20 @@ pub fn menu_scroll(game: &super::Game<'_>, scroll: [f64; 2], canceled: &mut bool
 }
 
 /// The size of the GUI atlas sprite `name` in pixels.
-fn sprite_size(game: &super::Game<'_>, name: &str) -> Option<[f32; 2]> {
-    let r = game.gui.atlas.sprites.get(name)?;
+fn sprite_size(game: &crate::game::ClientGame<'_>, name: &str) -> Option<[f32; 2]> {
+    let r = game.client.gui.atlas.sprites.get(name)?;
     Some([r.w as f32, r.h as f32])
 }
 
 /// The block at `pos` (`minecraft:water`).
-fn block_name(game: &super::Game<'_>, pos: [i32; 3]) -> String {
+fn block_name(game: &crate::game::ClientGame<'_>, pos: [i32; 3]) -> String {
     let state = game.world.block(pos[0], pos[1], pos[2]);
     game.res.facts().get(state).name.to_string()
 }
 
 /// The world is up with no screen, title, sign or book over it.
-fn playing(game: &super::Game<'_>) -> bool {
-    game.screen == super::Screen::Playing && game.title.is_none() && game.sign_edit.is_none() && game.book.is_none()
+fn playing(game: &crate::game::ClientGame<'_>) -> bool {
+    game.client.screen == crate::game::client_side::Screen::Playing && game.client.title.0.is_none() && game.client.sign_edit.is_none() && game.client.book.is_none()
 }
 
 /// The render hooks are always wanted: the mod draws mobs and players there.
