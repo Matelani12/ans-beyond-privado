@@ -16,9 +16,19 @@ pub enum Lerp {
 #[derive(Clone, Debug)]
 pub struct Key {
     pub time: f32,
-    pub pre: [Script; 3],
-    pub post: [Script; 3],
     pub lerp: Lerp,
+    pub post: [Script; 3],
+    /// Its value up to the key, where that is not `post`.
+    before: Option<Box<[Script; 3]>>,
+}
+
+impl Key {
+    fn new(time: f32, pre: Option<[Script; 3]>, post: [Script; 3], lerp: Lerp) -> Key {
+        Key { time, lerp, before: pre.filter(|p| *p != post).map(Box::new), post }
+    }
+    pub fn pre(&self) -> &[Script; 3] {
+        self.before.as_deref().unwrap_or(&self.post)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -99,23 +109,21 @@ fn channel(j: &Json) -> Channel {
                     match v {
                         Json::Obj(_) => {
                             let post = v.get("post").or_else(|| v.get("pre")).map(vec3);
-                            let pre = v.get("pre").map(vec3).or_else(|| post.clone());
+                            let pre = v.get("pre").map(vec3);
                             let lerp = match v.get("lerp_mode").and_then(Json::as_str) {
                                 Some("catmullrom") => Lerp::CatmullRom,
                                 Some("step") => Lerp::Step,
                                 _ => Lerp::Linear,
                             };
                             let z = || [Script::constant(0.0), Script::constant(0.0), Script::constant(0.0)];
-                            Key { time, pre: pre.unwrap_or_else(z), post: post.unwrap_or_else(z), lerp }
+                            Key::new(time, pre, post.unwrap_or_else(z), lerp)
                         }
-                        other => {
-                            let v = vec3(other);
-                            Key { time, pre: v.clone(), post: v, lerp: Lerp::Linear }
-                        }
+                        other => Key::new(time, None, vec3(other), Lerp::Linear),
                     }
                 })
                 .collect();
             keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+            keys.shrink_to_fit();
             Channel::Keys(keys)
         }
         other => Channel::Const(vec3(other)),
@@ -232,7 +240,7 @@ impl Channel {
         };
         let Some(first) = keys.first() else { return [0.0; 3] };
         if keys.len() == 1 || time <= first.time {
-            return eval3(if time < first.time { &first.pre } else { &first.post }, scope, env, this);
+            return eval3(if time < first.time { first.pre() } else { &first.post }, scope, env, this);
         }
         let last = keys.last().unwrap();
         if time >= last.time {
@@ -246,10 +254,10 @@ impl Channel {
             return eval3(&a.post, scope, env, this);
         }
         let p1 = eval3(&a.post, scope, env, this);
-        let p2 = eval3(&b.pre, scope, env, this);
+        let p2 = eval3(b.pre(), scope, env, this);
         if a.lerp == Lerp::CatmullRom || b.lerp == Lerp::CatmullRom {
             let p0 = if i > 0 { eval3(&keys[i - 1].post, scope, env, this) } else { p1 };
-            let p3 = if i + 2 < keys.len() { eval3(&keys[i + 2].pre, scope, env, this) } else { p2 };
+            let p3 = if i + 2 < keys.len() { eval3(keys[i + 2].pre(), scope, env, this) } else { p2 };
             return [0, 1, 2].map(|k| catmull(p0[k], p1[k], p2[k], p3[k], t));
         }
         [0, 1, 2].map(|k| p1[k] + (p2[k] - p1[k]) * t)

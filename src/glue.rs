@@ -24,7 +24,7 @@ use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
 
 pub const ID: &str = "ans_beyond";
 pub const NAME: &str = "Actions & Beyond";
-pub const VERSION: &str = "1.2.0";
+pub const VERSION: &str = "1.2.1";
 pub const DESCRIPTION: &str =
     "Bedrock mob models and animations from Oreville Studios' Actions & Stuff, ported from the Actions & Beyond Fabric mod.";
 
@@ -218,6 +218,8 @@ fn mob_query(m: &Mob, name: &str, args: &[Value], axis: f32) -> Value {
 
 /// What both envs know about the body being drawn, for the queries they share.
 struct Who<'a> {
+    /// a player, this window's or another
+    player: bool,
     /// feet, interpolated
     pos: [f64; 3],
     eye: f64,
@@ -334,10 +336,7 @@ fn shared_query(game: &crate::game::ClientGame<'_>, w: &Who<'_>, name: &str, arg
         "body_y_rotation" => num(f64::from(w.body_yaw)),
         // The movement scripts' source of speed and direction (BedrockQueries
         // `position`): the body's tick position, for the local player too.
-        "position" if w.mob.is_some() => {
-            let m = w.mob.unwrap();
-            num([m.core.position.x, m.core.position.y, m.core.position.z][(arg(0) as usize).min(2)])
-        }
+        "position" if w.mob.is_some() => num(bedrock_position(w)[(arg(0) as usize).min(2)]),
         "position_delta" if w.mob.is_some() => {
             let m = w.mob.unwrap();
             num([m.core.position.x - m.previous.x, m.core.position.y - m.previous.y, m.core.position.z - m.previous.z][(arg(0) as usize).min(2)])
@@ -421,17 +420,23 @@ fn shared_query(game: &crate::game::ClientGame<'_>, w: &Who<'_>, name: &str, arg
             num(v.map_or(0.0, |v| f64::from(v.body_yaw)))
         }
         "relative_block_has_any_tag" | "relative_block_has_all_tags" => {
-            let yaw = f64::from(w.body_yaw).to_radians();
-            let (sin, cos) = (yaw.sin(), yaw.cos());
-            let (x, y, z) = (f64::from(arg(0)), f64::from(arg(1)), f64::from(arg(2)));
-            let p = [w.pos[0] + x * cos - z * sin, w.pos[1] + y, w.pos[2] + x * sin + z * cos];
-            let b = block_name(game, [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32]);
+            // Along the world's axes: the scripts step from block to block with them.
+            let p = bedrock_position(w);
+            let at: [i32; 3] = std::array::from_fn(|i| (p[i] + f64::from(arg(i))).floor() as i32);
+            let b = block_name(game, at);
             let tags: Vec<&str> = args[3..].iter().filter_map(Value::as_str).collect();
             let has = |t: &str| match t {
                 "water" => b.contains("water") || b == "minecraft:seagrass" || b == "minecraft:kelp" || b == "minecraft:bubble_column",
                 "lava" => b.contains("lava"),
                 "air" => b.ends_with("air"),
                 "solid" => !b.ends_with("air") && !b.contains("water") && !b.contains("lava"),
+                // How the player's scripts know a ladder: a block tagged so at the feet of one
+                // who is off the ground, and not scaffolding (`one_way_collidable`).
+                "wood" => b.ends_with("wood") || climbable(game, at),
+                "one_way_collidable" => b == "minecraft:scaffolding",
+                "trapdoors" => b.ends_with("trapdoor"),
+                // With `snow` only, to tell its layers from a rod as high to stand on.
+                "minecraft:is_shovel_item_destructible" if name.ends_with("all_tags") => b.ends_with("snow"),
                 other => b.ends_with(other),
             };
             Value::bool(if name.ends_with("any_tag") { tags.iter().any(|t| has(t)) } else { tags.iter().all(|t| has(t)) })
@@ -742,6 +747,7 @@ fn draw_with(
         ([hand(0), hand(1)], mob.map_or(0, |m| m.extra.using_item), mob.is_some_and(blocking))
     };
     let who = Who {
+        player: skin.is_some(),
         pos,
         eye: mob.map_or(1.62, |m| m.kind.eye_height),
         body_yaw: render.body_yaw,
@@ -1386,7 +1392,16 @@ impl Env for LocalEnv<'_, '_> {
             "is_jumping" => Value::bool(p.is_some_and(|p| p.jumping)),
             "is_on_fire" => Value::bool(p.is_some_and(|p| p.fire_ticks > 0)),
             "is_using_item" => Value::bool(self.game.used_hand().is_some()),
-            "vertical_speed" => num(p.map_or(0.0, |p| p.velocity.y * 20.0)),
+            "vertical_speed" => {
+                let w = &self.who;
+                let feet = w.mob.map(|m| m.core.position).filter(|_| p.is_some_and(|p| !p.ground.on_ground));
+                let climbs = feet.is_some_and(|f| climbable(self.game, [f.x, f.y, f.z].map(|v| v.floor() as i32)));
+                num(match w.mob {
+                    // How far it went: gravity keeps pulling at the one who holds on to a ladder.
+                    Some(m) if climbs => (m.core.position.y - m.previous.y) * 20.0,
+                    _ => p.map_or(0.0, |p| p.velocity.y * 20.0),
+                })
+            }
             "ground_speed" => num(p.map_or(0.0, |p| (p.velocity.x * p.velocity.x + p.velocity.z * p.velocity.z).sqrt() * 20.0)),
             "body_x_rotation" => num(f64::from(self.game.pitch)),
             "time_stamp" => num(self.game.world.game_time as f64),
@@ -1622,6 +1637,7 @@ fn first_person(
         let using = pm.map_or(0, |m| m.extra.using_item);
         let id = |i: usize| items[i].as_ref().map(|s| s.item.to_string()).unwrap_or_default();
         let who = Who {
+            player: true,
             pos: [eye[0], eye[1] - 1.62, eye[2]],
             eye: 1.62,
             body_yaw: game.yaw,
@@ -2812,6 +2828,43 @@ fn sprite_size(game: &crate::game::ClientGame<'_>, name: &str) -> Option<[f32; 2
 }
 
 /// The block at `pos` (`minecraft:water`).
+/// Where Bedrock has the entity: a mob's feet, but a player's eyes standing (1.62 above its feet,
+/// in any pose), which A&S's player scripts reckon from (`q.position(1)`'s fraction, the block
+/// 1.5 down for the one it stands in).
+fn bedrock_position(w: &Who<'_>) -> [f64; 3] {
+    let p = w.mob.map_or(w.pos, |m| [m.core.position.x, m.core.position.y, m.core.position.z]);
+    [p[0], p[1] + if w.player { 1.62 } else { 0.0 }, p[2]]
+}
+
+/// Whether an entity with its feet in the block at `pos` climbs it, by the game's own rule
+/// (`LivingEntity.onClimbable`): the climbable tag, or an open trapdoor over a ladder.
+fn climbable(game: &crate::game::ClientGame<'_>, pos: [i32; 3]) -> bool {
+    use sunrise_core::position::BlockPos;
+    use sunrise_world::{climbing, registry::BlockStateId};
+    struct At<'a, 'g>(&'a crate::game::ClientGame<'g>, BlockPos);
+    impl climbing::ClimbingWorld for At<'_, '_> {
+        type Error = std::convert::Infallible;
+        fn is_spectator(&mut self) -> Result<bool, Self::Error> {
+            Ok(false)
+        }
+        fn block_position(&mut self) -> Result<BlockPos, Self::Error> {
+            Ok(self.1)
+        }
+        fn in_block_state(&mut self) -> Result<BlockStateId, Self::Error> {
+            self.block_state(self.1)
+        }
+        fn is_fall_flying(&mut self) -> Result<bool, Self::Error> {
+            Ok(false)
+        }
+        fn block_state(&mut self, p: BlockPos) -> Result<BlockStateId, Self::Error> {
+            Ok(self.0.world.block(p.x, p.y, p.z))
+        }
+        fn set_last_climbable_position(&mut self, _: BlockPos) {}
+    }
+    let at = BlockPos::new(pos[0], pos[1], pos[2]);
+    climbing::on_climbable(&mut At(game, at), &game.res.motion().climbing).unwrap_or(false)
+}
+
 fn block_name(game: &crate::game::ClientGame<'_>, pos: [i32; 3]) -> String {
     let state = game.world.block(pos[0], pos[1], pos[2]);
     game.res.facts().get(state).name.to_string()

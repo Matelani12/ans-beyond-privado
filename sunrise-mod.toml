@@ -1,6 +1,6 @@
 id = "ans_beyond"
 name = "Actions & Beyond"
-version = "1.2.0"
+version = "1.2.1"
 description = "Actions & Stuff's animated mobs, players and first person arms on Starling: a Rust port of the Actions & Beyond 1.13 Fabric mod's Bedrock entity runtime. The models, animations, textures and sounds are Oreville Studios' Actions & Stuff, built from your own copy of the jar. Item effects (outline style, glow, glyphs, sparkles, coloured light) inspired by Jacaranda by Tixul and Godku, which belongs to them; none of Jacaranda's code, shaders or assets are here and it is not made or endorsed by them."
 authors = ["Oreville Studios (Actions & Stuff)", "ans-port contributors (Actions & Beyond)", "Actions & Beyond Horizon port contributors"]
 license = "MIT"

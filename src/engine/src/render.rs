@@ -6,6 +6,7 @@
 
 use crate::bundle::{Bundle, Color, Material, RenderDef};
 use crate::geo::{Face, Geometry, FACES};
+use crate::json::Json;
 use crate::molang::{Env, Scope, Value};
 use crate::runtime::Pose;
 
@@ -228,35 +229,97 @@ pub fn atlas_cell(uv: [f32; 4], size: [f32; 2], cell: f32, cells: &crate::FastMa
 pub const LIT: &str = "__lit";
 pub const GLOW: &str = "__glow";
 
-/// Rows per part of a texture cut for the game's atlas (it takes 512 at most).
-pub const SPLIT_ROWS: f32 = 512.0;
-/// Rows between the tops of a cut texture's parts: they overlap, so a quad
-/// near a cut lies wholly in one of them.
-pub const SPLIT_STRIDE: f32 = 256.0;
-
-/// The first row of part `i` of a texture `height` rows tall.
-fn split_top(i: u32, height: f32) -> f32 {
-    (i as f32 * SPLIT_STRIDE).min(height - SPLIT_ROWS)
+/// Where `tools/texture_sheets.py` put a texture's texels (`texture_sheets.json`): in the game's
+/// atlas under another name (it is the same picture), or cut down to the rectangles the models
+/// draw, or both.
+pub struct Sheet {
+    sprite: Rc<str>,
+    /// A glow half ([`GLOW`]): its faces lie on the lit half's.
+    glow: bool,
+    cut: Option<Cut>,
 }
 
-/// Points `q` at the part of a cut texture (`height` pixels tall, parts of
-/// [`SPLIT_ROWS`] every [`SPLIT_STRIDE`] rows, named `<sprite>__p<i>`) its
-/// texels lie in, its v in that part's own 0..16.
-pub fn to_split_part(q: &mut Quad, height: f32) {
-    let px = |v: f32| v / 16.0 * height;
-    let (top, bottom) = (px(q.uv[1].min(q.uv[3])), px(q.uv[1].max(q.uv[3])));
-    let parts = (((height - SPLIT_ROWS) / SPLIT_STRIDE).ceil().max(0.0) + 1.0) as u32;
-    let fits = |i: u32| {
-        let s = split_top(i, height);
-        s <= top + 1e-3 && bottom <= s + SPLIT_ROWS + 1e-3
-    };
-    // The part it fits in, else the last part starting at or above its top.
-    let part = (0..parts).find(|&i| fits(i)).unwrap_or_else(|| (0..parts).rev().find(|&i| split_top(i, height) <= top + 1e-3).unwrap_or(0));
-    let start = split_top(part, height);
-    for i in [1, 3] {
-        q.uv[i] = (px(q.uv[i]) - start) / SPLIT_ROWS * 16.0;
+struct Cut {
+    /// The texture's own size and the sheet's, in texels.
+    size: [f32; 2],
+    sheet: [f32; 2],
+    /// A clear texel of the sheet.
+    clear: [f32; 2],
+    /// x0, y0, x1, y1 in the texture (at most a texel past it), and x, y in the sheet.
+    rects: Vec<[i16; 6]>,
+    /// The rectangles that touch each band of [`Cut::BAND`] rows, the first from row -1.
+    bands: Vec<Vec<u16>>,
+}
+
+impl Cut {
+    const BAND: f32 = 16.0;
+
+    fn band(y: f32) -> usize {
+        ((y + 1.0) / Self::BAND) as usize
     }
-    q.sprite = format!("{}__p{}", q.sprite, part).into();
+}
+
+impl Sheet {
+    /// `name`'s entry in `texture_sheets.json`.
+    pub fn parse(name: &str, j: &Json) -> Option<Sheet> {
+        let two = |k: &str| {
+            let a = j.get(k)?.as_arr();
+            Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32])
+        };
+        let cut = match (two("size"), two("sheet"), two("clear")) {
+            (Some(size), Some(sheet), Some(clear)) => {
+                let n: Vec<i16> = j.get("rects")?.as_arr().iter().filter_map(|v| v.as_f64().map(|v| v as i16)).collect();
+                let rects: Vec<[i16; 6]> = n.chunks_exact(6).filter_map(|r| r.try_into().ok()).collect();
+                let mut bands = vec![Vec::new(); Cut::band(size[1] + 1.0) + 1];
+                for (i, r) in rects.iter().enumerate() {
+                    let last = Cut::band(r[3] as f32).min(bands.len() - 1);
+                    for b in &mut bands[Cut::band(r[1] as f32).min(last)..=last] {
+                        b.push(i as u16);
+                    }
+                }
+                Some(Cut { size, sheet, clear, rects, bands })
+            }
+            _ => None,
+        };
+        Some(Sheet { sprite: j.get("sprite").and_then(Json::as_str).unwrap_or(name).into(), glow: name.ends_with(GLOW), cut })
+    }
+
+    /// Points `q`, on the texture, at the same texels where they are now.
+    pub fn place(&self, q: &mut Quad) {
+        let Some(c) = &self.cut else {
+            q.sprite = self.sprite.clone();
+            return;
+        };
+        let [w, h] = c.size;
+        // Past the texture is only its border, a texel wide. A hair wider than the face: one with
+        // no width, on the line between two texels, may show either.
+        let range = |a: f32, b: f32, n: f32| {
+            let (a, b) = (a / 16.0 * n, b / 16.0 * n);
+            ((a.min(b) - 0.01).clamp(-1.0, n + 1.0), (a.max(b) + 0.01).clamp(-1.0, n + 1.0))
+        };
+        let (x0, x1) = range(q.uv[0], q.uv[2], w);
+        let (y0, y1) = range(q.uv[1], q.uv[3], h);
+        let found = c.bands[Cut::band(y0)].iter().map(|&i| &c.rects[i as usize]).find(|r| {
+            r[0] as f32 <= x0 && x1 <= r[2] as f32 && r[1] as f32 <= y0 && y1 <= r[3] as f32
+        });
+        let to = |v: f32, n: f32, from: i16, at: i16, sheet: f32| (v / 16.0 * n - from as f32 + at as f32) / sheet * 16.0;
+        match found {
+            Some(r) => {
+                for (i, a) in [(0, 0), (1, 1), (2, 0), (3, 1)] {
+                    q.uv[i] = to(q.uv[i], c.size[a], r[a], r[4 + a], c.sheet[a]);
+                }
+                q.sprite = self.sprite.clone();
+            }
+            // No texel of it shows. The lit half already gives the model its extent (the
+            // enchantment outline's width), so the glowing one goes.
+            None if self.glow => q.sprite = Rc::from(""),
+            None => {
+                let [u, v] = [0, 1].map(|a| (c.clear[a] + 0.5) / c.sheet[a] * 16.0);
+                q.uv = [u, v, u, v];
+                q.sprite = self.sprite.clone();
+            }
+        }
+    }
 }
 
 /// Matches a render controller bone pattern: `*` matches any run of
@@ -673,6 +736,9 @@ pub fn mesh(geo: &Geometry, layer: &Layer, bones: &[Mat4], scale: [f32; 3], bias
 /// `mesh`, also noting the quads (start, end) each cube drew in `spans`.
 pub fn mesh_cubes(geo: &Geometry, layer: &Layer, bones: &[Mat4], scale: [f32; 3], bias: f32, out: &mut Vec<Quad>, spans: &mut Vec<(usize, usize)>) {
     let sprite: Rc<str> = Rc::from(sprite_name(&layer.texture));
+    // A glow texture: its lit half, then its glowing half full bright
+    // (the pack ships both when some texel glows; see `Host`).
+    let halves: Option<[Rc<str>; 2]> = layer.kinds.contains(&Kind::EmissiveAlpha).then(|| [LIT, GLOW].map(|h| format!("{sprite}{h}").into()));
     let [tw, th] = geo.texture_size;
     // Bedrock model space to Horizon: pixels to blocks, front -z to +z.
     let to_h = Mat4::scale([scale[0] / 16.0, scale[1] / 16.0, -scale[2] / 16.0]);
@@ -681,12 +747,9 @@ pub fn mesh_cubes(geo: &Geometry, layer: &Layer, bones: &[Mat4], scale: [f32; 3]
             continue;
         }
         let full_bright = layer.full_bright || matches!(layer.kinds[bi], Kind::Emissive);
-        // A glow texture: its lit half, then its glowing half full bright
-        // (the pack ships both when some texel glows; see `Host`).
-        let variants: Vec<(Rc<str>, bool)> = if layer.kinds[bi] == Kind::EmissiveAlpha {
-            vec![(format!("{sprite}{LIT}").into(), full_bright), (format!("{sprite}{GLOW}").into(), true)]
-        } else {
-            vec![(sprite.clone(), full_bright)]
+        let variants: Vec<(Rc<str>, bool)> = match &halves {
+            Some([lit, glow]) if layer.kinds[bi] == Kind::EmissiveAlpha => vec![(lit.clone(), full_bright), (glow.clone(), true)],
+            _ => vec![(sprite.clone(), full_bright)],
         };
         for c in &bone.cubes {
             let cube_start = out.len();
@@ -917,21 +980,30 @@ mod tests {
     }
 
     #[test]
-    fn cut_textures_point_at_their_part() {
-        let q = |v0: f32, v1: f32, h: f32| {
-            let mut q = Quad { sprite: "ans:entity/a".into(), corners: [[0.0; 3]; 4], uv: [0.0, 16.0 * v0 / h, 1.0, 16.0 * v1 / h], tint: 0, full_bright: false };
-            to_split_part(&mut q, h);
-            (q.sprite.to_string(), q.uv[1] / 16.0 * 512.0, q.uv[3] / 16.0 * 512.0)
+    fn a_face_finds_its_texels_on_the_sheet() {
+        let j = |s: &str| crate::json::parse(s).unwrap();
+        // A 1024 px texture of which 20..41 x 600..631 is kept, at 3, 5 of a 64 x 128 sheet.
+        let entry = r#"{"sprite":"ans:entity/a","size":[1024,1024],"sheet":[64,128],"clear":[63,0],"rects":[-1,-1,9,9,40,100,20,600,41,631,3,5]}"#;
+        let place = |name: &str, uv: [f32; 4]| {
+            let mut q = Quad { sprite: name.into(), corners: [[0.0; 3]; 4], uv: uv.map(|t| t / 1024.0 * 16.0), tint: 0, full_bright: false };
+            Sheet::parse(name, &j(entry)).unwrap().place(&mut q);
+            (q.sprite.to_string(), [q.uv[0] * 4.0, q.uv[1] * 8.0, q.uv[2] * 4.0, q.uv[3] * 8.0])
         };
-        let near = |a: (String, f32, f32), b: (&str, f32, f32)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-2 && (a.2 - b.2).abs() < 1e-2;
-        // 1024 rows: parts from rows 0, 256 and 512.
-        assert!(near(q(10.0, 20.0, 1024.0), ("ans:entity/a__p0", 10.0, 20.0)));
-        assert!(near(q(576.0, 592.0, 1024.0), ("ans:entity/a__p1", 320.0, 336.0)));
-        // Across the cut at 512: wholly in the middle part.
-        assert!(near(q(505.0, 517.0, 1024.0), ("ans:entity/a__p1", 249.0, 261.0)));
-        assert!(near(q(900.0, 1024.0, 1024.0), ("ans:entity/a__p2", 388.0, 512.0)));
-        // 880 rows: parts from 0, 256 and 368.
-        assert!(near(q(700.0, 880.0, 880.0), ("ans:entity/a__p2", 332.0, 512.0)));
+        let near = |(s, uv): (String, [f32; 4]), want: (&str, [f32; 4])| s == want.0 && uv.iter().zip(want.1).all(|(a, b)| (a - b).abs() < 1e-2);
+        assert!(near(place("ans:entity/b", [21.0, 601.0, 40.0, 630.0]), ("ans:entity/a", [4.0, 6.0, 23.0, 35.0])));
+        // Mirrored, it stays mirrored.
+        assert!(near(place("ans:entity/b", [40.0, 601.0, 21.0, 630.0]), ("ans:entity/a", [23.0, 6.0, 4.0, 35.0])));
+        // The border past the texture's edge.
+        assert!(near(place("ans:entity/b", [-0.04, 2.0, -0.02, 4.0]), ("ans:entity/a", [40.96, 103.0, 40.98, 105.0])));
+        // A face with no width needs the texels on both sides of it.
+        assert!(near(place("ans:entity/b", [41.0, 601.0, 41.0, 630.0]), ("ans:entity/a", [63.5, 0.5, 63.5, 0.5])));
+        // A face none of whose texels show: a clear one, and nothing for a glowing half.
+        assert!(near(place("ans:entity/b", [700.0, 0.0, 716.0, 16.0]), ("ans:entity/a", [63.5, 0.5, 63.5, 0.5])));
+        assert_eq!(place("ans:entity/b__glow", [700.0, 0.0, 716.0, 16.0]).0, "");
+        // Only another name.
+        let mut q = Quad { sprite: "ans:entity/b".into(), corners: [[0.0; 3]; 4], uv: [1.0, 2.0, 3.0, 4.0], tint: 0, full_bright: false };
+        Sheet::parse("ans:entity/b", &j(r#"{"sprite":"ans:entity/a"}"#)).unwrap().place(&mut q);
+        assert_eq!((&*q.sprite, q.uv), ("ans:entity/a", [1.0, 2.0, 3.0, 4.0]));
     }
 
     #[test]

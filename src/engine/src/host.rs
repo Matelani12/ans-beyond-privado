@@ -246,9 +246,8 @@ pub struct Host {
     /// Held items drawn without the jar's attachables (`set_attachables(false)`).
     no_attachables: bool,
     att_info: [String; 6],
-    /// Textures taller than the game's atlas takes (512 rows), shipped cut in
-    /// 512-row parts `<name>__p<i>`: sprite name to its height in pixels.
-    split: crate::FastMap<String, f32>,
+    /// Where the textures' texels are in the game's atlas (`texture_sheets.json`), by sprite.
+    sheets: crate::FastMap<String, std::rc::Rc<render::Sheet>>,
     /// Textures the pack ships an opaque copy of (`opaque_textures.json`).
     opaque: std::collections::HashSet<String>,
     /// The texture the jar composes at run time (`atlas_cells.json`): its size,
@@ -360,12 +359,8 @@ impl Host {
         if let Some(j) = src.read("assets/ans/opaque_textures.json").and_then(|b| json::parse(std::str::from_utf8(&b).ok()?).ok()) {
             self.opaque = j.as_arr().iter().filter_map(|v| v.as_str()).map(str::to_string).collect();
         }
-        if let Some(j) = src.read("assets/ans/split_textures.json").and_then(|b| json::parse(std::str::from_utf8(&b).ok()?).ok()) {
-            for (k, v) in j.entries() {
-                if let Some(h) = v.as_f64() {
-                    self.split.insert(k.clone(), h as f32);
-                }
-            }
+        if let Some(j) = src.read("assets/ans/texture_sheets.json").and_then(|b| json::parse(std::str::from_utf8(&b).ok()?).ok()) {
+            self.sheets = j.entries().iter().filter_map(|(k, v)| Some((k.clone(), std::rc::Rc::new(render::Sheet::parse(k, v)?)))).collect();
         }
         if let Some(j) = src.read("assets/ans/entity/_settings.json").and_then(|b| json::parse(std::str::from_utf8(&b).ok()?).ok()) {
             let chosen = std::mem::take(&mut self.settings.chosen);
@@ -644,22 +639,27 @@ impl Host {
                 }
             }
         }
+        // What the last sprites met became, by the pointer the quads of a layer share.
+        let mut met: [Option<(std::rc::Rc<str>, Option<std::rc::Rc<str>>, Option<std::rc::Rc<render::Sheet>>)>; 2] = [None, None];
         for q in &mut self.quads {
-            // No halves shipped (no texel glows): the texture as it is, lit;
-            // its glowing half draws nothing (an empty sprite is skipped).
-            let half = q.sprite.strip_suffix(render::LIT).map(|b| (b, false)).or_else(|| q.sprite.strip_suffix(render::GLOW).map(|b| (b, true)));
-            if let Some((base, glow)) = half {
-                if !self.opaque.contains(base) {
-                    q.sprite = if glow { std::rc::Rc::from("") } else { base.into() };
-                    q.full_bright = false;
-                }
+            let known = met.iter().position(|m| m.as_ref().is_some_and(|m| std::rc::Rc::ptr_eq(&m.0, &q.sprite)));
+            let i = known.unwrap_or_else(|| {
+                // No halves shipped (no texel glows): the texture as it is, lit;
+                // its glowing half draws nothing (an empty sprite is skipped).
+                let half = q.sprite.strip_suffix(render::LIT).map(|b| (b, false)).or_else(|| q.sprite.strip_suffix(render::GLOW).map(|b| (b, true)));
+                let instead = half.filter(|(base, _)| !self.opaque.contains(*base)).map(|(base, glow)| std::rc::Rc::<str>::from(if glow { "" } else { base }));
+                let sheet = self.sheets.get(&**instead.as_ref().unwrap_or(&q.sprite)).cloned();
+                met.swap(0, 1);
+                met[0] = Some((q.sprite.clone(), instead, sheet));
+                0
+            });
+            let Some((_, instead, sheet)) = &met[i] else { continue };
+            if let Some(s) = instead {
+                q.sprite = s.clone();
+                q.full_bright = false;
             }
-        }
-        if !self.split.is_empty() {
-            for q in &mut self.quads {
-                if let Some(&h) = self.split.get(&*q.sprite) {
-                    render::to_split_part(q, h);
-                }
+            if let Some(s) = sheet {
+                s.place(q);
             }
         }
         self.spent += started.elapsed().as_secs_f64();

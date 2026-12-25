@@ -642,20 +642,28 @@ impl Parser {
 
 /// A compiled Molang script. A script with statements (`;`) yields its
 /// `return` value, else 0; a lone expression yields its value.
+/// An animation is mostly plain numbers, hundreds of thousands of them, so
+/// a number takes no memory of its own (the player's took 38 MB with it).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Script {
+pub enum Script {
+    Const(f32),
+    Code(Rc<Code>),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Code {
     pub body: Vec<Expr>,
     pub complex: bool,
 }
 
 impl Script {
     pub fn constant(v: f32) -> Script {
-        Script { body: vec![Expr::Num(v)], complex: false }
+        Script::Const(v)
     }
     pub fn as_const(&self) -> Option<f32> {
-        match self.body.as_slice() {
-            [Expr::Num(n)] if !self.complex => Some(*n),
-            _ => None,
+        match self {
+            Script::Const(n) => Some(*n),
+            Script::Code(_) => None,
         }
     }
 }
@@ -668,7 +676,10 @@ pub fn compile(src: &str) -> Result<Script, String> {
     if p.i != p.t.len() {
         return Err(format!("unparsed tail {:?} in {src}", &p.t[p.i..]));
     }
-    Ok(Script { body, complex })
+    Ok(match body.as_slice() {
+        [Expr::Num(n)] if !complex => Script::Const(*n),
+        _ => Script::Code(Rc::new(Code { body, complex })),
+    })
 }
 
 /// Compile, and fall back to 0 (as Bedrock does) for a broken expression.
@@ -755,6 +766,10 @@ impl Scope {
     /// Runs a script sharing temps with the scripts before it (an
     /// animation's channels share `t.` within one evaluation).
     pub fn run_keep_temps(&mut self, s: &Script, env: &mut dyn Env) -> Value {
+        let s = match s {
+            Script::Const(n) => return Value::Num(*n),
+            Script::Code(c) => c,
+        };
         if !s.complex {
             if let [e] = s.body.as_slice() {
                 return match self.eval(e, env) {

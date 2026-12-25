@@ -1,19 +1,25 @@
-// `assets/ans/models.pack`: the models', animations' and bundles' JSON, each file deflated, in
-// one file (`tools/models_pack.py` writes it and says how it is laid out). Loose, they are 78 MB,
-// more than Starling's compile server takes in a mod.
+// `assets/ans/models.pack` and `assets/ans/models/`: the models', animations' and bundles' JSON,
+// each file deflated (`tools/models_pack.py` writes them and says how they are laid out). Loose,
+// they are 78 MB, more than Starling's compile server takes in a mod. Only the table stays in
+// memory: the 13 MB it lists are read a piece at a time, as a mob or an item first needs its own.
 
-/// Where the pack is, as `Source::read` is asked for it.
+/// Where the pack's table is, as `Source::read` is asked for it.
 pub const PATH: &str = "assets/ans/models.pack";
+
+/// Where piece `n` of the pack is.
+fn piece(n: usize) -> String {
+    format!("assets/ans/models/{n:02}.pack")
+}
 
 struct Entry {
     path: String,
+    piece: usize,
     at: usize,
     packed: usize,
     size: usize,
 }
 
 pub struct Pack {
-    data: Vec<u8>,
     /// Sorted by path.
     entries: Vec<Entry>,
 }
@@ -22,35 +28,36 @@ pub struct Pack {
 const MAX_FILE: usize = 64 << 20;
 
 impl Pack {
-    pub fn new(data: Vec<u8>) -> Option<Self> {
+    /// The pack whose table is `data`.
+    pub fn new(data: &[u8]) -> Option<Self> {
+        let u16_at = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?) as usize);
         let u32_at = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize);
-        if data.get(..8)? != b"ANSP0001" {
+        if data.get(..8)? != b"ANSP0002" {
             return None;
         }
         let count = u32_at(8)?;
         let mut at = 12;
         let mut entries = Vec::new();
         for _ in 0..count {
-            let n = u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?) as usize;
+            let n = u16_at(at)?;
             let path = std::str::from_utf8(data.get(at + 2..at + 2 + n)?).ok()?.to_string();
             at += 2 + n;
-            entries.push(Entry { path, at: u32_at(at)?, packed: u32_at(at + 4)?, size: u32_at(at + 8)? });
-            at += 12;
+            entries.push(Entry { path, piece: u16_at(at)?, at: u32_at(at + 2)?, packed: u32_at(at + 6)?, size: u32_at(at + 10)? });
+            at += 14;
         }
-        for e in &mut entries {
-            e.at = e.at.checked_add(at)?;
-            data.get(e.at..e.at.checked_add(e.packed)?)?;
-        }
-        Some(Self { data, entries })
+        entries.shrink_to_fit();
+        Some(Self { entries })
     }
 
-    pub fn read(&self, path: &str) -> Option<Vec<u8>> {
+    /// `path`, whole; `file` reads the pack's pieces.
+    pub fn read(&self, path: &str, file: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
         let i = self.entries.binary_search_by(|e| e.path.as_str().cmp(path)).ok()?;
         let e = &self.entries[i];
         if e.size > MAX_FILE {
             return None;
         }
-        inflate(&self.data[e.at..e.at + e.packed], e.size)
+        let piece = file(&piece(e.piece))?;
+        inflate(piece.get(e.at..e.at.checked_add(e.packed)?)?, e.size)
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {

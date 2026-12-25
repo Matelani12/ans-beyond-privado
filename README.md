@@ -6,7 +6,7 @@ port's Bedrock entity runtime in Rust: Molang, geometry, animations, animation a
 controllers, attachables. The models, animations, textures and sounds come from your own copy of
 the mod, built into this mod's `assets/` on your computer.
 
-Version 1.2.0, for Minecraft 26.3, pinned to Starling v0.9.3
+Version 1.2.1, for Minecraft 26.3, pinned to Starling v0.9.3
 (`e8f7d1528fd3384287110e52b62f770e0bae0df6`) and horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`.
 
@@ -53,7 +53,8 @@ changes within a second).
 | `sunrise-mod.toml` | Identity, the `[native]` pins, the support module and the mixins |
 | `src/lib.rs` | The mod's crate: carries the engine and the hooks, which call the support module through a table it installs on the first frame |
 | `src/engine/` | The Bedrock runtime, plain Rust with no dependencies |
-| `assets/ans/models.pack` | The models', animations' and bundles' JSON, compressed: Starling's compile server takes at most 64 MB unpacked. `tools/models_pack.py unpack` and `pack` turn it into loose files and back |
+| `assets/ans/models.pack`, `assets/ans/models/` | The models', animations' and bundles' JSON, compressed: Starling's compile server takes at most 64 MB unpacked. The first is the table, the second the pieces it points into, read when they're needed. `tools/models_pack.py unpack` and `pack` turn them into loose files and back |
+| `assets/ans/texture_sheets.json` | Where the texels of each of the pack's textures went (see Memory) |
 | `src/glue.rs` | The game side, compiled as `crate::game::client_side::native_block_entity_draw::ans_beyond` (`[[native.module]]`) |
 | `src/mixins/` | One helper per `[[native.mixin]]` row |
 
@@ -61,6 +62,17 @@ Starling v0.9.3 lets a mod replace only some of its functions, so mobs, players,
 the K key and the settings screen arrive through the game's hooks. The mixins cover the rest: the
 frame (`native_render_frame_pre`), vanilla's first person arm (`first_person_arm`) and the outline
 of a held item the game draws itself (`submit_item_world`).
+
+## Memory
+
+The game stitches every texture under `textures/entity/` into one atlas when it starts, drawn or
+not, so each costs its width x height x 4 bytes, however small its PNG. `tools/texture_sheets.py`
+cuts them to the rectangles the models use and keeps equal ones once: 181 MB of texels became 41.
+It has run on the textures here; for newly converted ones, run it again after `models_pack.py pack`.
+`tools/texels.py` compares two builds face by face (`src/engine/examples/texels.rs` writes them).
+
+A start into a world, on Linux with a software renderer, before and after: 1283 and 1052 MiB when
+the pipelines are ready, 1850 and 1550 MiB ten seconds into the world.
 
 ## Performance
 
